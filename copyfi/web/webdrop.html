@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>CopyFi Web Drop</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="stylesheet" href="/webdrop.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="hdr">
+      <div class="hdr-brand">
+        <img src="/favicon.png" alt="CopyFi" class="logo" />
+        <div>
+          <div class="title">CopyFi Web Drop</div>
+          <div class="sub" id="hostName">Connecting…</div>
+        </div>
+      </div>
+      <span class="pill" id="connPill">Wi-Fi/LAN</span>
+    </header>
+
+    <!-- PIN Gate -->
+    <section class="card hidden" id="pinCard">
+      <h2>PIN Required</h2>
+      <p class="muted">Enter the PIN shown inside CopyFi on the PC.</p>
+      <div class="row">
+        <input type="text" id="pinInput" class="input mono" placeholder="Enter PIN" inputmode="numeric" />
+        <button class="btn primary" id="btnPinUnlock">Unlock</button>
+      </div>
+      <div class="err-msg hidden" id="pinErr"></div>
+    </section>
+
+    <div id="mainPanels" class="stack">
+      <!-- Send Files / Folder -->
+      <section class="card">
+        <h2>Send to PC</h2>
+        <p class="muted">Upload photos, videos, documents, or entire folders directly over Wi-Fi.</p>
+        <input type="text" id="senderName" class="input" placeholder="Your device name (e.g. Omkar's Phone)" style="margin-bottom:10px;" />
+        <div class="drop-zone" id="dropZone">
+          <div class="drop-title">Tap to choose files or drop them here</div>
+          <div class="btn-row">
+            <label class="btn primary">
+              Choose Files
+              <input type="file" id="fileInput" multiple hidden />
+            </label>
+            <label class="btn soft">
+              Choose Folder
+              <input type="file" id="folderInput" webkitdirectory multiple hidden />
+            </label>
+          </div>
+        </div>
+        <div class="progress-box hidden" id="uploadBox">
+          <div class="prog-head">
+            <span id="uploadLabel">Preparing…</span>
+            <span id="uploadPct" class="mono">0%</span>
+          </div>
+          <div class="track"><div class="fill" id="uploadFill" style="width:0%"></div></div>
+          <div class="prog-sub mono" id="uploadStats">—</div>
+        </div>
+        <div class="status-msg hidden" id="uploadMsg"></div>
+      </section>
+
+      <!-- Send Text / Link -->
+      <section class="card">
+        <h2>Send Text or Link</h2>
+        <div class="row-col">
+          <textarea id="clipText" class="input" rows="3" placeholder="Paste a link, note, or text to send to the PC…"></textarea>
+          <button class="btn soft" id="btnSendClip">Send Text</button>
+        </div>
+        <div class="status-msg hidden" id="clipMsg"></div>
+      </section>
+
+      <!-- Browse & Download Shared Files / Folders / Drives -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Shared on PC</h2>
+          <button class="btn tiny ghost" id="btnRefreshShares">Refresh</button>
+        </div>
+        <div id="sharesArea" class="shares-area">
+          <p class="muted">Loading shared folders &amp; drives…</p>
+        </div>
+      </section>
+    </div>
+
+    <footer class="ftr">CopyFi Portable · Direct local Wi-Fi/LAN transfer (no cloud, no internet required)</footer>
+  </div>
+  <script src="/webdrop.js"></script>
+</body>
+</html>

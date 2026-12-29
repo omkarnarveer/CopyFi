@@ -1,0 +1,25 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# PyInstaller & build artifacts
+build/
+dist/
+build_payload/
+*.spec
+
+# Compiled release binaries (upload to GitHub Releases)
+release/
+portable/
+
+# Portable runtime data & local state
+CopyFi_data/
+*.copyfi.part
+*.tmp
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

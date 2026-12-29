@@ -1,0 +1,8 @@
+"""CopyFi — Portable Wi-Fi, LAN & Bluetooth File, Folder & Drive Sharing."""
+
+APP_NAME = "CopyFi"
+APP_VERSION = "1.0.0"
+DEFAULT_DISCOVERY_PORT = 38525
+DEFAULT_SHARE_PORT = 38526
+MULTICAST_GROUP = "239.255.77.88"
+PROTOCOL_VERSION = 1

@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CopyFi — Portable Wi-Fi, LAN &amp; Bluetooth Disk &amp; File Transfer</title>
+  <link rel="icon" type="image/png" href="/assets/copyfi.png" />
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div class="win-shell">
+    <!-- Classic Menu Bar -->
+    <div class="menubar">
+      <div class="menu-wrap">
+        <button class="menu-btn" data-menu="file">File</button>
+        <div class="menu-pop hidden" id="menu-file">
+          <button data-cmd="add-files">Add Files to Queue…</button>
+          <button data-cmd="add-folder">Add Folder to Queue…</button>
+          <hr />
+          <button data-cmd="open-recv">Open Receive Folder</button>
+          <button data-cmd="open-data">Open Portable Data Folder</button>
+          <hr />
+          <button data-cmd="exit-app">Exit CopyFi</button>
+        </div>
+      </div>
+      <div class="menu-wrap">
+        <button class="menu-btn" data-menu="view">View</button>
+        <div class="menu-pop hidden" id="menu-view">
+          <button data-cmd="tab-disks">Local Disks</button>
+          <button data-cmd="tab-shared">Shared Disks</button>
+          <button data-cmd="tab-queue">Selected Queue</button>
+          <button data-cmd="tab-network">Network Devices</button>
+          <button data-cmd="tab-explorer">Explorer / QR Code</button>
+          <button data-cmd="tab-tasks">Task Status</button>
+        </div>
+      </div>
+      <div class="menu-wrap">
+        <button class="menu-btn" data-menu="share">Share</button>
+        <div class="menu-pop hidden" id="menu-share">
+          <button data-cmd="pair">Step 1: Pair &amp; Connect…</button>
+          <button data-cmd="share">Step 2: Share Selected Items…</button>
+          <button data-cmd="share-all-drives">Expose All Drives (WebDAV Read-Only)</button>
+        </div>
+      </div>
+      <div class="menu-wrap">
+        <button class="menu-btn" data-menu="receive">Receive</button>
+        <div class="menu-pop hidden" id="menu-receive">
+          <button data-cmd="receive">Browse Peer / Receive…</button>
+          <button data-cmd="resume-all">Resume All Interrupted Transfers</button>
+        </div>
+      </div>
+      <div class="menu-wrap">
+        <button class="menu-btn" data-menu="tools">Tools</button>
+        <div class="menu-pop hidden" id="menu-tools">
+          <button data-cmd="scan-lan">Scan Wi-Fi / LAN Network</button>
+          <button data-cmd="connect-ip">Connect by IP Address…</button>
+          <button data-cmd="scan-bt">Scan Bluetooth Devices</button>
+          <button data-cmd="bt-send">Windows Bluetooth Send Wizard</button>
+          <button data-cmd="bt-recv">Windows Bluetooth Receive Wizard</button>
+          <hr />
+          <button data-cmd="firewall">Allow in Windows Firewall…</button>
+          <button data-cmd="defaults">Settings / Defaults…</button>
+        </div>
+      </div>
+      <div class="menu-wrap">
+        <button class="menu-btn" data-menu="help">Help</button>
+        <div class="menu-pop hidden" id="menu-help">
+          <button data-cmd="tab-explorer">Cross-OS File Explorer Guide (WebDAV)</button>
+          <button data-cmd="about">About CopyFi v1.0</button>
+        </div>
+      </div>
+      <div class="menubar-right">
+        <span id="topSelfLabel">CopyFi</span>
+      </div>
+    </div>
+
+    <!-- Classic Icon Toolbar -->
+    <div class="toolbar">
+      <button class="tb-btn" data-cmd="pair" id="tbPair" title="Step 1: Acquire secure DH-2048 pairing & connection">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        <span>Pair</span>
+      </button>
+      <button class="tb-btn primary-tb" data-cmd="share" id="tbShare" title="Primary Feature 1: Share selected files, folders, or drives">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span>Share</span>
+      </button>
+      <button class="tb-btn primary-tb" data-cmd="receive" id="tbReceive" title="Primary Feature 2: Receive files or browse paired peer & choose destination">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span>Receive</span>
+      </button>
+      <div class="tb-sep"></div>
+      <button class="tb-btn" data-cmd="refresh-all" title="Refresh local disks, partitions, and network peers">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+        <span>Refresh</span>
+      </button>
+      <button class="tb-btn" data-cmd="defaults" title="Configure default settings and security">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Defaults</span>
+      </button>
+      <button class="tb-btn" data-cmd="firewall" title="Allow CopyFi in Windows Firewall">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span>Firewall</span>
+      </button>
+      <button class="tb-btn" data-cmd="tab-explorer" title="Open Web Drop QR code & Cross-OS WebDAV Explorer URLs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>Help / QR</span>
+      </button>
+
+      <!-- Live Pairing / Connection Strip on right of toolbar -->
+      <div class="conn-strip" id="connStrip">
+        <span class="conn-dot off" id="connDot"></span>
+        <div class="conn-info">
+          <div class="conn-title" id="connTitle">Step 1: Not Paired</div>
+          <div class="conn-sub" id="connSub">Pair with a device before sharing or receiving</div>
+        </div>
+        <button class="win-btn primary" id="btnStripPair" data-cmd="pair">Pair &amp; Connect…</button>
+        <div class="conn-paired-acts hidden" id="connPairedActs">
+          <button class="win-btn primary" data-cmd="share">Share…</button>
+          <button class="win-btn" data-cmd="receive">Receive…</button>
+          <button class="win-btn" id="btnStripDisconnect">Disconnect</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Recovery Alert Bar (only shown if paused/interrupted jobs exist) -->
+    <div class="recovery-bar hidden" id="recoveryBar">
+      <span id="recoveryText">Interrupted transfer(s) found — ready to resume from exact byte offset.</span>
+      <div class="inline-row">
+        <button class="win-btn" data-cmd="tab-tasks">View Task Status</button>
+        <button class="win-btn primary" data-cmd="resume-all">Resume All</button>
+      </div>
+    </div>
+
+    <!-- Main Two-Pane Workspace (Exact Macrium Reflect Structure) -->
+    <div class="workspace">
+      <!-- Left Pane -->
+      <aside class="left-pane">
+        <div class="pane-tabs">
+          <button class="ptab active" data-ltab="actions">Actions</button>
+          <button class="ptab" data-ltab="devices">Devices <span class="mini-count" id="miniPeerCount">0</span></button>
+          <button class="ptab" data-ltab="logs">Logs</button>
+        </div>
+
+        <!-- Left Tab 1: Actions + Details -->
+        <div class="pane-body active" id="ltab-actions">
+          <div class="task-group">
+            <div class="tg-title">▾ Connection (Step 1)</div>
+            <button class="task-link" data-cmd="pair">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <span>Pair &amp; Connect with a device…</span>
+            </button>
+            <button class="task-link" data-cmd="connect-ip">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+              <span>Connect by IP address…</span>
+            </button>
+            <button class="task-link" data-cmd="tab-explorer">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zm4 4h3v3h-3z"/></svg>
+              <span>Phone / Web Drop (QR Code)</span>
+            </button>
+          </div>
+
+          <div class="task-group">
+            <div class="tg-title">▾ Transfer Tasks (Step 2)</div>
+            <button class="task-link strong-link" data-cmd="share">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#0066CC" stroke-width="2"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              <span>Share selected files, folders or disks…</span>
+            </button>
+            <button class="task-link strong-link" data-cmd="receive">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#0E7A48" stroke-width="2"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              <span>Receive &amp; choose destination path…</span>
+            </button>
+          </div>
+
+          <div class="task-group">
+            <div class="tg-title">▾ Selection Tasks</div>
+            <button class="task-link" data-cmd="add-files">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              <span>Add files to queue…</span>
+            </button>
+            <button class="task-link" data-cmd="add-folder">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>Select multiple folders…</span>
+            </button>
+            <button class="task-link" data-cmd="copy-local">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>Copy checked drive(s) to destination…</span>
+            </button>
+            <button class="task-link" data-cmd="open-selected">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              <span>Open selected drive in Explorer</span>
+            </button>
+          </div>
+
+          <!-- Classic Macrium Details Panel -->
+          <div class="details-panel" id="detailsPanel">
+            <div class="tg-title">▾ Details</div>
+            <div class="det-title" id="detTitle">Select a disk or partition</div>
+            <div class="det-sub" id="detSub">Click any partition to view details, or double-click to open in Windows Explorer.</div>
+            <table class="det-table" id="detTable"></table>
+          </div>
+        </div>
+
+        <!-- Left Tab 2: Devices -->
+        <div class="pane-body" id="ltab-devices">
+          <div class="inline-row" style="margin-bottom:8px;">
+            <button class="win-btn" data-cmd="scan-lan">Scan LAN</button>
+            <button class="win-btn" data-cmd="scan-bt">Scan BT</button>
+          </div>
+          <div id="leftDevicesList" class="compact-list"></div>
+        </div>
+
+        <!-- Left Tab 3: Logs -->
+        <div class="pane-body" id="ltab-logs">
+          <div class="inline-row" style="justify-content:space-between;margin-bottom:8px;">
+            <strong>Activity Log</strong>
+            <button class="win-btn" id="btnClearLogs">Clear</button>
+          </div>
+          <div id="logsList" class="logs-box"></div>
+        </div>
+      </aside>
+
+      <!-- Right Pane -->
+      <main class="right-pane">
+        <div class="pane-tabs main-tabs">
+          <button class="rtab active" data-rtab="disks">Local Disks</button>
+          <button class="rtab" data-rtab="shared">Shared Disks <span class="mini-count" id="sharedTabCount">0</span></button>
+          <button class="rtab" data-rtab="queue">Selected Queue (<span id="queueTabCount">0</span>)</button>
+          <button class="rtab" data-rtab="network">Network Peers</button>
+          <button class="rtab" data-rtab="explorer">Explorer / QR</button>
+          <button class="rtab" data-rtab="tasks">Task Status <span class="tab-badge hidden" id="tasksTabBadge">0</span></button>
+        </div>
+
+        <!-- TAB 1: Local Disks (Exact Macrium Reflect Visual Structure!) -->
+        <section class="rtab-body active" id="rtab-disks">
+          <div class="disks-toolbar">
+            <button class="link-btn" id="btnDiskRefresh">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#1D7FC4" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+              Refresh
+            </button>
+            <span class="muted-inline">Click for Details · Double-click to open Explorer · <strong>Right-click</strong> a disk/partition to Share, Copy Entire Drive, or Select Folders</span>
+            <div class="inline-row" style="margin-left:auto;">
+              <button class="win-btn" data-cmd="add-files">+ Files</button>
+              <button class="win-btn" data-cmd="add-folder">+ Folders</button>
+              <button class="win-btn" data-cmd="copy-local">Copy to Dest…</button>
+              <button class="win-btn primary" data-cmd="share">Share Checked (<span id="checkedCount">0</span>)</button>
+            </div>
+          </div>
+          <div id="disksContainer" class="disks-container">
+            <div class="simple-empty">Loading local disks and partitions…</div>
+          </div>
+        </section>
+
+        <!-- TAB 1B: Shared Disks (mirrors Local Disks for this PC & remote peers!) -->
+        <section class="rtab-body" id="rtab-shared">
+          <div class="section-bar">
+            <div>
+              <strong>This PC's Shared Disks &amp; Folders</strong>
+              <span class="muted-inline">(Accessible from paired devices, Windows Explorer, macOS Finder &amp; Linux)</span>
+            </div>
+            <div class="inline-row">
+              <button class="win-btn" id="btnSharedPickFolders">+ Share Folders…</button>
+              <button class="win-btn" id="btnSharedAllRead">Share All Drives (Read)</button>
+              <button class="win-btn" data-cmd="tab-disks">Manage in Local Disks</button>
+            </div>
+          </div>
+          <div id="mySharedDisksBox" class="disks-container" style="margin-bottom:22px;"></div>
+
+          <div class="section-bar">
+            <div>
+              <strong>Remote Shared Disks (From Other Devices)</strong>
+              <span class="muted-inline">(Click a shared disk/folder to browse or copy with Merge / No Duplicates)</span>
+            </div>
+            <div class="inline-row">
+              <select id="sdPeerSelect" class="win-input"><option value="">Choose paired / online device…</option></select>
+              <button class="win-btn primary" id="btnSdLoadPeer">Load Shared Disks</button>
+            </div>
+          </div>
+          <div id="remoteSharedDisksBox" class="disks-container">
+            <div class="simple-empty">Select a paired / online device above and click <strong>Load Shared Disks</strong> to view and access its shared drives &amp; folders.</div>
+          </div>
+        </section>
+
+        <!-- TAB 2: Selected Queue -->
+        <section class="rtab-body" id="rtab-queue">
+          <div class="section-bar">
+            <div>
+              <strong>Selected Items Ready to Share</strong>
+              <div class="muted-inline">No file-type, hidden-file, or size restrictions. Files, folders &amp; partitions can be mixed together.</div>
+            </div>
+            <div class="inline-row">
+              <button class="win-btn" data-cmd="add-files">+ Add Files…</button>
+              <button class="win-btn" data-cmd="add-folder">+ Add Folder…</button>
+              <button class="win-btn" id="btnClearQueue">Clear All</button>
+              <button class="win-btn primary" data-cmd="share">Share Now…</button>
+            </div>
+          </div>
+          <table class="classic-table" id="queueTable">
+            <thead><tr><th>Type</th><th>Name / Path</th><th>Action</th></tr></thead>
+            <tbody id="queueTbody"></tbody>
+          </table>
+        </section>
+
+        <!-- TAB 3: Network Peers & Bluetooth -->
+        <section class="rtab-body" id="rtab-network">
+          <div class="section-bar">
+            <div><strong>Wi-Fi &amp; LAN Devices</strong> <span class="muted-inline">(Step 1: Pair &amp; Connect before sharing or receiving)</span></div>
+            <div class="inline-row">
+              <button class="win-btn" data-cmd="connect-ip">Connect IP…</button>
+              <button class="win-btn primary" data-cmd="scan-lan">Scan Network</button>
+            </div>
+          </div>
+          <table class="classic-table">
+            <thead><tr><th>Device Name</th><th>IP : Port</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody id="lanPeersTbody"></tbody>
+          </table>
+
+          <div class="section-bar" style="margin-top:22px;">
+            <div><strong>Bluetooth Devices</strong> <span class="muted-inline" id="btStateNote"></span></div>
+            <div class="inline-row">
+              <button class="win-btn" data-cmd="bt-send">Windows Send Wizard</button>
+              <button class="win-btn" data-cmd="bt-recv">Windows Receive Wizard</button>
+              <button class="win-btn" data-cmd="scan-bt">Scan Bluetooth</button>
+            </div>
+          </div>
+          <table class="classic-table">
+            <thead><tr><th>Device Name</th><th>Address</th><th>Type / Status</th><th>Action</th></tr></thead>
+            <tbody id="btDevicesTbody"></tbody>
+          </table>
+        </section>
+
+        <!-- TAB 4: Cross-OS Explorer (WebDAV), Active Shares, QR & Clipboard -->
+        <section class="rtab-body" id="rtab-explorer">
+          <div class="exp-grid">
+            <div class="panel-box">
+              <h3>Web Drop (Phones / Tablets / Any Browser)</h3>
+              <div class="qr-wrap">
+                <div class="qr-box" id="qrFrame">Loading QR…</div>
+                <div class="qr-side">
+                  <div class="copy-line"><code id="qrUrlText">—</code><button class="win-btn" data-copy-el="qrUrlText">Copy</button></div>
+                  <label class="chk-line"><input type="checkbox" id="chkQrIncludePin" /> Embed PIN in QR code</label>
+                  <p class="muted-inline">Connect your phone/tablet to the same Wi-Fi and scan this QR code. No app installation required.</p>
+                </div>
+              </div>
+              <h3 style="margin-top:16px;">Open Shared Drives in Any OS File Explorer (WebDAV)</h3>
+              <div class="copy-grid">
+                <span class="muted-inline">Windows Explorer:</span>
+                <div class="copy-line"><code id="davWinUrl">—</code><button class="win-btn" data-copy-el="davWinUrl">Copy</button></div>
+                <span class="muted-inline">macOS Finder (Cmd+K):</span>
+                <div class="copy-line"><code id="davMacUrl">—</code><button class="win-btn" data-copy-el="davMacUrl">Copy</button></div>
+                <span class="muted-inline">Linux Files (Nautilus):</span>
+                <div class="copy-line"><code id="davLinuxUrl">—</code><button class="win-btn" data-copy-el="davLinuxUrl">Copy</button></div>
+              </div>
+              <div class="inline-row" style="margin-top:12px;">
+                <select id="allDrivesAccessSel" class="win-input" title="Default access level for Share All Drives">
+                  <option value="read">Read-Only</option>
+                  <option value="read_write">Read + Write</option>
+                  <option value="full">Full Access (incl. Delete)</option>
+                </select>
+                <button class="win-btn" id="btnShareAllAccess">Share All Drives</button>
+                <button class="win-btn" id="btnAddShareFolder">+ Share Folder…</button>
+              </div>
+              <div id="activeSharesBox" style="margin-top:10px;"></div>
+            </div>
+
+            <div class="panel-box">
+              <h3>Remote PC Shared Folders &amp; Drives</h3>
+              <div class="inline-row" style="margin-bottom:10px;">
+                <select id="remotePeerSelect" class="win-input" style="flex:1;"><option value="">Choose paired / online device…</option></select>
+                <button class="win-btn primary" id="btnBrowseRemote">Browse</button>
+              </div>
+              <div id="remoteBrowserBox" class="remote-box">
+                <div class="muted-inline">Select a paired device and click <strong>Browse</strong> to view its shared drives and copy them to your chosen destination path.</div>
+              </div>
+
+              <h3 style="margin-top:18px;">Received Text / Clipboard Inbox</h3>
+              <div id="clipBox" class="clip-box"><div class="muted-inline">No text received yet.</div></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 5: Task Status (Active + Paused/Interrupted + History) -->
+        <section class="rtab-body" id="rtab-tasks">
+          <div class="section-bar">
+            <strong>Active Transfers (<span id="activeCount">0</span>)</strong>
+            <div class="inline-row">
+              <button class="win-btn" data-cmd="open-recv">Open Receive Folder</button>
+            </div>
+          </div>
+          <div id="activeTransfersList" class="task-stack"></div>
+
+          <div class="section-bar" style="margin-top:18px;">
+            <strong>Paused / Interrupted — Power-Loss Recovery (<span id="resumableCount">0</span>)</strong>
+            <button class="win-btn primary hidden" id="btnResumeAll" data-cmd="resume-all">Resume All</button>
+          </div>
+          <div id="resumableList" class="task-stack"></div>
+
+          <div class="section-bar" style="margin-top:18px;">
+            <strong>Completed History (<span id="historyCount">0</span>)</strong>
+            <button class="win-btn" id="btnClearHistory">Clear History</button>
+          </div>
+          <div id="historyList" class="task-stack"></div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Classic Status Bar -->
+    <footer class="statusbar">
+      <span id="sbLan">LAN: Ready</span>
+      <span class="sb-sep">|</span>
+      <span id="sbEnc">Encryption: AES-256-GCM</span>
+      <span class="sb-sep">|</span>
+      <span id="sbBt">Bluetooth: Checking…</span>
+      <span class="sb-sep">|</span>
+      <span id="sbData">Portable Data: —</span>
+      <span class="sb-right" id="sbStatus">Ready</span>
+    </footer>
+  </div>
+
+  <!-- MODALS -->
+  <div class="modal-bg hidden" id="modalBg">
+    <!-- Step 1: Select Device to Pair & Connect -->
+    <div class="win-modal hidden" id="modalPairSelect">
+      <div class="wm-head">Step 1: Pair &amp; Connect with a Device</div>
+      <div class="wm-body">
+        <p class="muted-inline">Choose a nearby Wi-Fi/LAN or Bluetooth device to perform a secure DH-2048 handshake before sharing or receiving.</p>
+        <div class="inline-row" style="margin-bottom:8px;">
+          <input type="text" class="win-input" id="pairManualIp" placeholder="Or enter IP address (e.g. 192.168.1.25:38526)" style="flex:1;" />
+          <button class="win-btn" id="btnPairConnectIp">Connect IP</button>
+          <button class="win-btn" data-cmd="scan-lan">Scan</button>
+        </div>
+        <div id="pairDeviceList" class="pair-list"></div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Cancel</button>
+      </div>
+    </div>
+
+    <!-- Step 1 (Responder): Incoming Secure Handshake -->
+    <div class="win-modal hidden" id="modalHsIn">
+      <div class="wm-head">Step 1: Incoming Pairing Request</div>
+      <div class="wm-body">
+        <div id="hsInDesc" style="margin-bottom:10px;">—</div>
+        <div class="sas-panel">
+          <div class="muted-inline">Verify this 6-digit code matches the other device:</div>
+          <div class="sas-big" id="hsInCode">000-000</div>
+          <div class="muted-inline" id="hsInEnc">AES-256-GCM Encrypted Session</div>
+        </div>
+        <div class="role-box">
+          <strong>Permitted Actions:</strong>
+          <label class="chk-line"><input type="checkbox" id="hsRoleReceive" checked /> Allow Receive (peer can offer files/folders/drives)</label>
+          <label class="chk-line"><input type="checkbox" id="hsRoleBrowse" checked /> Allow Browse Shares (peer can browse my shared drives)</label>
+          <label class="chk-line"><input type="checkbox" id="hsRoleSend" checked /> Allow Send (paired both ways)</label>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" id="btnHsDecline">Decline</button>
+        <button class="win-btn primary" id="btnHsAccept">Accept &amp; Connect</button>
+      </div>
+    </div>
+
+    <!-- Step 1 (Initiator): Waiting for Responder Approval -->
+    <div class="win-modal hidden" id="modalHsOut">
+      <div class="wm-head">Waiting for Remote Device Approval</div>
+      <div class="wm-body">
+        <div id="hsOutDesc" style="margin-bottom:10px;">Connecting securely…</div>
+        <div class="sas-panel">
+          <div class="muted-inline">Confirm this 6-digit code matches on the other screen:</div>
+          <div class="sas-big" id="hsOutCode">···-···</div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Hide</button>
+      </div>
+    </div>
+
+    <!-- Step 3 (CRITICAL): Receiver Chooses Destination Path Before Transfer Begins! -->
+    <div class="win-modal hidden" id="modalOffer">
+      <div class="wm-head">Step 3: Incoming Transfer — Choose Destination Path</div>
+      <div class="wm-body">
+        <div id="offerDesc" style="font-weight:600;margin-bottom:6px;">—</div>
+        <div id="offerMsg" class="offer-note hidden"></div>
+        <div id="offerFiles" class="offer-list"></div>
+        <div class="field-blk" style="margin-top:10px;">
+          <label><strong>Destination Folder (required before receiving starts):</strong></label>
+          <div class="inline-row">
+            <input type="text" class="win-input" id="offerDestDir" style="flex:1;" />
+            <button class="win-btn" id="btnOfferBrowse">Browse…</button>
+          </div>
+          <div class="quick-drives" id="offerQuickDrives"></div>
+          <div class="space-hint" id="offerSpaceHint"></div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" id="btnOfferDecline">Decline</button>
+        <button class="win-btn primary" id="btnOfferAccept">Start Receiving →</button>
+      </div>
+    </div>
+
+    <!-- Step 2: Receive Mode Choice Modal -->
+    <div class="win-modal hidden" id="modalReceiveChoice">
+      <div class="wm-head">Receive Mode</div>
+      <div class="wm-body">
+        <p style="margin-top:0;"><strong>Ready to receive from:</strong> <span id="recvPeerLabel">Connected Device</span></p>
+        <div class="choice-stack">
+          <div class="choice-card">
+            <strong>Option A — Wait for Sender</strong>
+            <div class="muted-inline">Stay ready. When the sender clicks <strong>Share</strong>, CopyFi will prompt you here to choose the exact destination drive/folder before starting.</div>
+          </div>
+          <div class="choice-card">
+            <strong>Option B — Browse Peer's Shared Drives &amp; Copy</strong>
+            <div class="muted-inline">Explore files, folders, and drives exposed by the paired device and pick a destination folder to copy them here.</div>
+            <button class="win-btn primary" id="btnRecvBrowseNow" style="margin-top:8px;">Browse Paired Peer Shares…</button>
+          </div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Close</button>
+      </div>
+    </div>
+
+    <!-- Settings / Defaults Modal -->
+    <div class="win-modal wide hidden" id="modalSettings">
+      <div class="wm-head">CopyFi Defaults &amp; Settings</div>
+      <div class="wm-body settings-two">
+        <div class="field-blk">
+          <label>Device Name</label>
+          <input type="text" class="win-input" id="setDeviceName" />
+        </div>
+        <div class="field-blk">
+          <label>Default Receive Folder</label>
+          <div class="inline-row">
+            <input type="text" class="win-input" id="setReceiveDir" style="flex:1;" />
+            <button class="win-btn" id="btnBrowseRecvDir">Browse…</button>
+          </div>
+        </div>
+        <div class="field-blk">
+          <label>Network Interface</label>
+          <select class="win-input" id="setBindInterface"></select>
+        </div>
+        <div class="field-blk">
+          <label>Share / WebDAV Port (TCP)</label>
+          <input type="number" class="win-input" id="setSharePort" min="1024" max="65535" />
+        </div>
+        <div class="field-blk">
+          <label>File Conflict Policy</label>
+          <select class="win-input" id="setConflictPolicy">
+            <option value="merge">Merge folders — No duplicates (Skip identical, Recommended)</option>
+            <option value="resume">Resume partial / skip identical (Power-loss safe)</option>
+            <option value="rename">Rename (keep both)</option>
+            <option value="overwrite">Overwrite existing</option>
+            <option value="skip">Skip existing</option>
+          </select>
+        </div>
+        <div class="field-blk">
+          <label>Parallel Copy Streams (LAN)</label>
+          <input type="number" class="win-input" id="setParallel" min="1" max="12" />
+        </div>
+        <label class="chk-line"><input type="checkbox" id="setRunInBg" checked /> Run in background (minimize to System Tray when closing window)</label>
+        <label class="chk-line"><input type="checkbox" id="setDesktopNotify" checked /> Show popup notification when transfers finish or requests arrive</label>
+        <label class="chk-line"><input type="checkbox" id="setRequireDestConfirm" checked /> Always ask receiver to choose destination path before receiving</label>
+        <label class="chk-line"><input type="checkbox" id="setEncrypt" checked /> Encrypt CopyFi ↔ CopyFi transfers (AES-256-GCM)</label>
+        <label class="chk-line"><input type="checkbox" id="setRequireHandshake" checked /> Require verified handshake session tokens</label>
+        <label class="chk-line"><input type="checkbox" id="setVerifyChecksum" checked /> Verify SHA-256 checksum on completion</label>
+        <label class="chk-line"><input type="checkbox" id="setBtEnabled" checked /> Enable Bluetooth RFCOMM listener</label>
+        <label class="chk-line"><input type="checkbox" id="setRequirePin" /> Require PIN for Web Drop / WebDAV / unpaired access</label>
+        <div class="field-blk">
+          <label>Access PIN</label>
+          <div class="inline-row">
+            <input type="text" class="win-input" id="setPinCode" style="flex:1;" />
+            <button class="win-btn" id="btnGenPin">Random</button>
+          </div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Cancel</button>
+        <button class="win-btn primary" id="btnSaveSettings">Save Defaults</button>
+      </div>
+    </div>
+
+    <!-- Connect by IP Modal -->
+    <div class="win-modal hidden" id="modalIp">
+      <div class="wm-head">Connect by IP Address</div>
+      <div class="wm-body">
+        <div class="field-blk">
+          <label>Peer IP Address (optional :port)</label>
+          <input type="text" class="win-input" id="connectIpInput" placeholder="192.168.1.25 or 192.168.1.25:38526" />
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Cancel</button>
+        <button class="win-btn primary" id="btnConnectIpOk">Connect</button>
+      </div>
+    </div>
+
+    <!-- Multi-Folder & Drive Selector Modal (select multiple folders/files across ANY drive!) -->
+    <div class="win-modal wide hidden" id="modalMultiFolder">
+      <div class="wm-head">Select Multiple Folders &amp; Files</div>
+      <div class="wm-body">
+        <div class="inline-row" style="margin-bottom:8px;">
+          <button class="win-btn" id="mfBtnRoot">This PC</button>
+          <button class="win-btn" id="mfBtnUp">↑ Up</button>
+          <input type="text" class="win-input" id="mfPathInput" style="flex:1;" readonly />
+          <button class="win-btn" id="mfBtnOpenExplorer">Open in Explorer</button>
+        </div>
+        <div class="mf-drives" id="mfDrivesBar"></div>
+        <div class="mf-list" id="mfEntriesList"></div>
+        <div class="mf-selected">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <strong>Selected (<span id="mfSelCount">0</span>)</strong>
+            <div class="inline-row">
+              <label class="chk-line" style="font-size:11px;">Share access:
+                <select id="mfShareAccess" class="win-input" style="padding:1px 4px;font-size:11px;">
+                  <option value="read">Read-Only</option>
+                  <option value="read_write">Read + Write</option>
+                  <option value="full">Full Access</option>
+                </select>
+              </label>
+              <button class="win-btn" id="mfBtnClearSel">Clear</button>
+            </div>
+          </div>
+          <div id="mfSelChips" class="mf-chips"></div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Cancel</button>
+        <button class="win-btn" id="mfBtnShareNet">Share Selected on Network</button>
+        <button class="win-btn" id="mfBtnCopyLocal">Copy to Destination…</button>
+        <button class="win-btn primary" id="mfBtnAddQueue">Add Selected to Queue</button>
+      </div>
+    </div>
+
+    <!-- About Modal -->
+    <div class="win-modal hidden" id="modalAbout">
+      <div class="wm-head">About CopyFi v1.0</div>
+      <div class="wm-body">
+        <p style="margin-top:0;"><strong>CopyFi Portable &amp; Installed Edition v1.0.0</strong></p>
+        <p class="muted-inline">Direct Wi-Fi, LAN, Bluetooth &amp; Cross-OS WebDAV file, folder, disk, and partition transfer tool.</p>
+        <ul class="about-list">
+          <li>Step 1: Secure DH-2048 pairing with matching 6-digit code</li>
+          <li>Step 2: Choose <strong>Share</strong> or <strong>Receive</strong></li>
+          <li>Step 3: Receiver chooses exact destination drive/folder</li>
+          <li>Step 4: AES-256-GCM transfer with Pause/Resume &amp; Power-Loss Recovery</li>
+        </ul>
+      </div>
+      <div class="wm-foot"><button class="win-btn primary" data-close-modal>OK</button></div>
+    </div>
+  </div>
+
+  <!-- Right-Click Context Menu for Disks & Partitions -->
+  <div class="ctx-menu hidden" id="diskCtxMenu">
+    <button data-ctx="share-paired">Share Checked Drive(s) to Paired Device…</button>
+    <button data-ctx="copy-local">Copy Entire Drive / Checked Disk(s) to Destination…</button>
+    <hr />
+    <button data-ctx="browse-folders">Browse &amp; Select Folders Inside This Drive…</button>
+    <button data-ctx="open-explorer">Open Drive in Windows Explorer</button>
+    <hr />
+    <button data-ctx="net-share-read">Enable Network Share (Read-Only)</button>
+    <button data-ctx="net-share-rw">Enable Network Share (Read + Write)</button>
+    <button data-ctx="net-share-full">Enable Network Share (Full Access)</button>
+    <hr />
+    <button data-ctx="add-queue">Add Checked Drive(s) to Send Queue</button>
+  </div>
+
+  <div class="toast-area" id="toastArea"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
