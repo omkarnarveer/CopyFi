@@ -748,7 +748,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         if content_len < 0:
             return self._send_json(400, {"error": "Invalid Content-Length"})
 
-        dest_dir = Path(session["dest_dir"])
+        dest_dir = self.bridge.resolve_incoming_dest(transfer_id, relpath) or Path(session["dest_dir"])
         conflict_policy = session["conflict_policy"]
         try:
             target, action = resolve_destination_path(dest_dir, relpath, conflict_policy)

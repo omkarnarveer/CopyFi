@@ -6,18 +6,20 @@
     selectedPart: null, // partition object for Details & Explorer open
     checkedPaths: new Set(), // drive/partition paths checked on Local Disks
     queuedItems: [], // extra files/folders added via Add Files / Add Folder
+    queueExcluded: new Set(), // paths unchecked during final review in Selected Queue
     activeTransfers: new Map(),
     resumableTransfers: new Map(),
     pendingHandshakes: [],
     pendingOffers: [],
     currentHs: null,
     currentOffer: null,
+    offerDestMap: {},
+    pendingWebClientReq: null,
     remote: { host: "", port: 38526, peerName: "", shareId: "", shareName: "", path: "", shares: [], entries: [] },
-    mode: "transfer", // "transfer" | "sharing"
     logs: [],
     ctxTargetPaths: [],
     ctxPrimaryPath: "",
-    mf: { path: "", parent: "", selected: new Map() }, // path -> "Folder" | "File" | "Drive"
+    mf: { path: "", parent: "", selected: new Map() },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -84,41 +86,33 @@
   function setRightTab(tab) {
     document.querySelectorAll(".rtab").forEach((b) => b.classList.toggle("active", b.dataset.rtab === tab));
     document.querySelectorAll(".rtab-body").forEach((p) => p.classList.toggle("active", p.id === `rtab-${tab}`));
-    if (tab === "shared") {
-      state.mode = "sharing";
-      $("modeTransfer").classList.remove("active");
-      $("modeSharing").classList.add("sharing-active");
-      $("modeHint").textContent = "Sharing Mode: Live access to shared disks & folders (Read-Only / Read+Write / Full) in Windows Explorer — no copying needed.";
-      autoLoadActivePeerShares();
-    } else if (tab === "disks" || tab === "queue" || tab === "tasks") {
-      state.mode = "transfer";
-      $("modeTransfer").classList.add("active");
-      $("modeSharing").classList.remove("sharing-active");
-      $("modeHint").textContent = "Transfer Mode: Select drives, folders, or files to copy between devices (Merge / No Duplicates, Pause & Resume).";
-    }
     if (tab === "explorer") loadQr();
+    if (tab === "shared") autoLoadActivePeerShares(true);
+    if (tab === "queue") renderQueue();
   }
 
-  function setAppMode(mode) {
-    state.mode = mode === "sharing" ? "sharing" : "transfer";
-    $("modeTransfer").classList.toggle("active", state.mode === "transfer");
-    $("modeSharing").classList.toggle("active", false);
-    $("modeSharing").classList.toggle("sharing-active", state.mode === "sharing");
-    $("modeHint").textContent = state.mode === "sharing"
-      ? "Sharing Mode: Live access to shared disks & folders (Read-Only / Read+Write / Full) in Windows Explorer — no copying needed."
-      : "Transfer Mode: Select drives, folders, or files to copy between devices (Merge / No Duplicates, Pause & Resume).";
-    if (state.mode === "sharing") {
-      setRightTab("shared");
-    } else {
-      setRightTab("disks");
-    }
-  }
-
-  function autoLoadActivePeerShares() {
+  function autoLoadActivePeerShares(force = false) {
     const sess = getActiveSession();
-    if (sess && (!state.remote.host || state.remote.host !== sess.peer_host || Number(state.remote.port) !== Number(sess.peer_port))) {
-      loadRemoteShares(sess.peer_host, sess.peer_port, sess.peer_name);
+    if (!sess) return;
+    if (force || !state.remote.host || state.remote.host !== sess.peer_host || Number(state.remote.port) !== Number(sess.peer_port)) {
+      loadRemoteShares(sess.peer_host, sess.peer_port, sess.peer_name, true);
     }
+  }
+
+  async function openRemoteInExplorerOnly(host, port, slug = "") {
+    try {
+      const res = await api("/api/open/webdav", { host, port, slug });
+      if (res.ok) {
+        toast("success", `Opened ${res.path} in Windows Explorer`);
+      } else if (res.needs_webclient) {
+        state.pendingWebClientReq = { host, port, slug };
+        $("wcUncPath").textContent = res.path;
+        $("wcStatusMsg").textContent = "";
+        openModal("modalWebClient");
+      } else {
+        toast("error", res.error || "Could not open Windows Explorer");
+      }
+    } catch (e) { toast("error", e.message); }
   }
 
   function getActiveSession() {
@@ -133,8 +127,24 @@
 
   function getAllSelectedPaths() {
     const out = [];
-    for (const p of state.checkedPaths) if (!out.includes(p)) out.push(p);
-    for (const q of state.queuedItems) if (!out.includes(q.path)) out.push(q.path);
+    for (const p of state.checkedPaths) if (!state.queueExcluded.has(p) && !out.includes(p)) out.push(p);
+    for (const q of state.queuedItems) if (!state.queueExcluded.has(q.path) && !out.includes(q.path)) out.push(q.path);
+    return out;
+  }
+
+  function getAllQueuedEntries() {
+    const out = [];
+    const seen = new Set();
+    for (const p of state.checkedPaths) {
+      if (seen.has(p)) continue;
+      seen.add(p);
+      out.push({ kind: "Drive / Partition", path: p, source: "disk" });
+    }
+    for (const q of state.queuedItems) {
+      if (seen.has(q.path)) continue;
+      seen.add(q.path);
+      out.push({ kind: q.kind, path: q.path, source: "item" });
+    }
     return out;
   }
 
@@ -431,6 +441,7 @@
     const total = getAllSelectedPaths().length;
     $("checkedCount").textContent = String(total);
     $("queueTabCount").textContent = String(total);
+    if ($("queueSendCount")) $("queueSendCount").textContent = String(total);
   }
 
   function renderDetails() {
@@ -456,25 +467,58 @@
   }
 
   function renderQueue() {
-    const rows = [];
-    for (const p of state.checkedPaths) rows.push({ kind: "Drive / Partition", path: p, removable: "disk" });
-    for (const q of state.queuedItems) rows.push({ kind: q.kind, path: q.path, removable: "item" });
-    $("queueTbody").innerHTML = rows.length ? rows.map((r, i) => `
-      <tr>
-        <td><span class="tag blue">${esc(r.kind)}</span></td>
-        <td><code>${esc(r.path)}</code></td>
-        <td>
-          <button class="win-btn" data-q-open="${esc(r.path)}">Open</button>
-          <button class="win-btn danger" data-q-rem="${i}" data-q-type="${r.removable}" data-q-path="${esc(r.path)}">Remove</button>
-        </td>
-      </tr>`).join("") : `<tr><td colspan="3" class="muted-inline" style="text-align:center;padding:16px;">No items selected. Check partitions in <strong>Local Disks</strong> or click <strong>+ Add Files / + Add Folder</strong>.</td></tr>`;
+    const entries = getAllQueuedEntries();
+    const box = $("queueGroupedBox");
+    if (!box) return;
+    if (!entries.length) {
+      box.innerHTML = `<div class="simple-empty">No items staged yet. Check entire drives/partitions in <strong>Local Disks</strong>, or click <strong>+ Add Files… / + Add Folders…</strong> above to mix data from different drives.</div>`;
+      updateSelectionCounters();
+      return;
+    }
+    // Group by source drive letter (e.g. C:\, D:\, E:\)
+    const groups = new Map();
+    for (const e of entries) {
+      const m = String(e.path).match(/^([A-Za-z]:\\)/);
+      const grp = m ? `Drive ${m[1].toUpperCase()}` : "Other Locations";
+      if (!groups.has(grp)) groups.set(grp, []);
+      groups.get(grp).push(e);
+    }
+    box.innerHTML = Array.from(groups.entries()).map(([grp, items]) => `
+      <div class="q-group">
+        <div class="q-group-head">
+          <span>${esc(grp)} (${items.length} item${items.length > 1 ? "s" : ""})</span>
+          <span class="muted-inline">Final include/exclude check</span>
+        </div>
+        ${items.map((r) => {
+          const checked = !state.queueExcluded.has(r.path);
+          return `<div class="q-item-row">
+            <div class="q-item-left">
+              <input type="checkbox" class="q-chk" data-q-chk="${esc(r.path)}" ${checked ? "checked" : ""} />
+              <span class="tag blue">${esc(r.kind)}</span>
+              <code title="${esc(r.path)}">${esc(r.path)}</code>
+            </div>
+            <div class="inline-row">
+              <button class="win-btn" data-q-open="${esc(r.path)}">Open</button>
+              <button class="win-btn danger" data-q-rem="${esc(r.path)}" data-q-src="${r.source}">Remove</button>
+            </div>
+          </div>`;
+        }).join("")}
+      </div>`).join("");
 
-    $("queueTbody").querySelectorAll("button[data-q-open]").forEach((b) => b.addEventListener("click", () => api("/api/open", { path: b.dataset.qOpen })));
-    $("queueTbody").querySelectorAll("button[data-q-rem]").forEach((b) => b.addEventListener("click", () => {
-      if (b.dataset.qType === "disk") state.checkedPaths.delete(b.dataset.qPath);
-      else state.queuedItems = state.queuedItems.filter((x) => x.path !== b.dataset.qPath);
+    box.querySelectorAll("input.q-chk").forEach((c) => c.addEventListener("change", () => {
+      if (c.checked) state.queueExcluded.delete(c.dataset.qChk);
+      else state.queueExcluded.add(c.dataset.qChk);
+      updateSelectionCounters();
+    }));
+    box.querySelectorAll("button[data-q-open]").forEach((b) => b.addEventListener("click", () => api("/api/open", { path: b.dataset.qOpen })));
+    box.querySelectorAll("button[data-q-rem]").forEach((b) => b.addEventListener("click", () => {
+      const p = b.dataset.qRem;
+      state.queueExcluded.delete(p);
+      if (b.dataset.qSrc === "disk") state.checkedPaths.delete(p);
+      else state.queuedItems = state.queuedItems.filter((x) => x.path !== p);
       updateSelectionCounters(); renderDisks(); renderQueue();
     }));
+    updateSelectionCounters();
   }
 
   function renderDevices() {
@@ -699,13 +743,7 @@
       </div>`;
     }).join("");
 
-    const openRemoteExplorer = async (slug) => {
-      try {
-        const res = await api("/api/open/webdav", { host: r.host, port: r.port, slug });
-        if (res.note) toast("info", res.note);
-        else toast("success", `Opened ${res.path} in Windows Explorer`);
-      } catch (e) { toast("error", e.message); }
-    };
+    const openRemoteExplorer = (slug) => openRemoteInExplorerOnly(r.host, r.port, slug);
 
     box.querySelectorAll(".part-box[data-rsd-card]").forEach((el) => {
       el.addEventListener("click", () => {
@@ -951,16 +989,26 @@
   }
 
   // Remote Share Browser
-  async function loadRemoteShares(host, port, peerName) {
-    $("remoteBrowserBox").innerHTML = `<div class="muted-inline">Loading shares from ${esc(host)}:${port}…</div>`;
+  async function loadRemoteShares(host, port, peerName, silent = false) {
+    if (!silent && !state.remote.shares.length) {
+      $("remoteBrowserBox").innerHTML = `<div class="muted-inline">Loading shares from ${esc(host)}:${port}…</div>`;
+    }
     try {
       const res = await api("/api/remote/shares", { host, port });
-      Object.assign(state.remote, { host, port, peerName: peerName || host, shareId: "", path: "", shares: res.shares || [] });
+      Object.assign(state.remote, { host, port, peerName: peerName || host, shares: res.shares || [] });
+      // If currently open share was stopped remotely, reset cleanly!
+      if (state.remote.shareId && !state.remote.shares.some((s) => s.id === state.remote.shareId)) {
+        state.remote.shareId = "";
+        state.remote.entries = [];
+        toast("info", "A remote shared disk was stopped and removed.");
+      }
       renderRemoteBrowser();
       renderRemoteSharedDisks();
     } catch (e) {
-      $("remoteBrowserBox").innerHTML = `<div class="muted-inline" style="color:#B31B1B;">${esc(e.message)}</div>`;
-      if ($("remoteSharedDisksBox")) $("remoteSharedDisksBox").innerHTML = `<div class="simple-empty" style="color:#B31B1B;">${esc(e.message)}</div>`;
+      if (!silent) {
+        $("remoteBrowserBox").innerHTML = `<div class="muted-inline" style="color:#B31B1B;">${esc(e.message)}</div>`;
+        if ($("remoteSharedDisksBox")) $("remoteSharedDisksBox").innerHTML = `<div class="simple-empty" style="color:#B31B1B;">${esc(e.message)}</div>`;
+      }
     }
   }
   async function openRemoteFolder(shareId, shareName, path = "") {
@@ -1036,25 +1084,123 @@
     openModal("modalHsIn");
   }
 
+  function renderTreeHtml(tree) {
+    const entries = Object.entries(tree || {});
+    if (!entries.length) return "";
+    return entries.map(([name, node]) => {
+      if (node && node._dir) {
+        return `<details><summary>📁 ${esc(name)} <span class="muted-inline">(${node.count} files · ${fmtSize(node.bytes)})</span></summary>${renderTreeHtml(node.children)}</details>`;
+      }
+      return `<div class="og-leaf">📄 ${esc(name)} <span class="muted-inline">(${fmtSize((node && node.size) || 0)})</span></div>`;
+    }).join("");
+  }
+
+  async function refreshOfferFreeSpaces() {
+    const o = state.currentOffer;
+    if (!o) return;
+    const groups = o.groups || [];
+    const defaultDir = $("offerDestDir").value.trim();
+    const targets = {};
+    for (const g of groups) {
+      const dest = state.offerDestMap[g.root] || defaultDir;
+      targets[g.root] = dest;
+    }
+    const uniquePaths = Array.from(new Set(Object.values(targets).filter(Boolean)));
+    if (!uniquePaths.length) return;
+    try {
+      const res = await api("/api/fs/free_space", { paths: uniquePaths });
+      const byDriveNeeded = new Map();
+      const byDriveFree = new Map();
+      for (const g of groups) {
+        const dest = targets[g.root];
+        const sp = res.spaces[dest];
+        if (!sp) continue;
+        const drv = sp.drive || dest;
+        byDriveNeeded.set(drv, (byDriveNeeded.get(drv) || 0) + Number(g.total_bytes || 0));
+        byDriveFree.set(drv, Number(sp.free || 0));
+      }
+      let anyFull = false;
+      const lines = Array.from(byDriveNeeded.entries()).map(([drv, need]) => {
+        const free = byDriveFree.get(drv) || 0;
+        const ok = free >= need;
+        if (!ok) anyFull = true;
+        return ok
+          ? `<div class="sp-ok">✓ ${esc(drv)} OK — Need ${fmtSize(need)} / Free ${fmtSize(free)} (${fmtSize(free - need)} left after)</div>`
+          : `<div class="sp-err">✗ ${esc(drv)} DISK FULL! — Need ${fmtSize(need)} / Free ${fmtSize(free)} (short by ${fmtSize(need - free)})</div>`;
+      });
+      $("offerSpaceSummary").innerHTML = lines.join("") || `<span class="muted-inline">Choose destination folders to check free space.</span>`;
+      $("btnOfferAccept").disabled = anyFull;
+    } catch {
+      $("offerSpaceSummary").innerHTML = `<span class="muted-inline">Unable to check free space.</span>`;
+    }
+  }
+
   function showNextOffer() {
     if (!state.pendingOffers.length) { state.currentOffer = null; return; }
     const o = state.pendingOffers[0];
     state.currentOffer = o;
+    const defaultDir = (state.data && state.data.config.receive_dir) || "";
     $("offerDesc").textContent = `${o.sender_name} (${o.sender_host}) wants to send ${o.file_count} item(s) — ${fmtSize(o.total_bytes)}`;
     $("offerMsg").classList.toggle("hidden", !o.message);
     $("offerMsg").textContent = o.message || "";
-    $("offerFiles").innerHTML = (o.files_preview || []).map((f) => `<div class="offer-row"><span>${esc(f.name)}</span><span>${fmtSize(f.size)}</span></div>`).join("") + (o.file_count > 15 ? `<div class="muted-inline">…and ${o.file_count - 15} more file(s)</div>` : "");
-    $("offerDestDir").value = (state.data && state.data.config.receive_dir) || "";
-    const drives = (state.data && state.data.drives) || [];
-    $("offerQuickDrives").innerHTML = drives.filter((d) => d.ready).map((d) => `<button type="button" class="qd-btn" data-qd="${esc(d.path)}CopyFi" data-free="${d.free}">${esc(d.letter)}: (${fmtSize(d.free)} free)</button>`).join("");
-    $("offerQuickDrives").querySelectorAll("button[data-qd]").forEach((b) => b.addEventListener("click", () => {
-      $("offerDestDir").value = b.dataset.qd;
-      const free = Number(b.dataset.free || 0);
-      const low = free < o.total_bytes;
-      $("offerSpaceHint").textContent = low ? `Warning: Selected drive has only ${fmtSize(free)} free (need ${fmtSize(o.total_bytes)}).` : `Free space on selected drive: ${fmtSize(free)}`;
-      $("offerSpaceHint").className = `space-hint ${low ? "warn" : ""}`;
+    $("offerDestDir").value = defaultDir;
+
+    const groups = o.groups && o.groups.length
+      ? o.groups
+      : [{ root: "Incoming", is_dir: true, file_count: o.file_count, total_bytes: o.total_bytes, tree: {} }];
+    state.offerDestMap = {};
+    for (const g of groups) state.offerDestMap[g.root] = defaultDir;
+
+    const drives = ((state.data && state.data.drives) || []).filter((d) => d.ready);
+    $("offerQuickDrives").innerHTML = drives.map((d) => `<button type="button" class="qd-btn" data-qd-all="${esc(d.path)}CopyFi">${esc(d.letter)}: (${fmtSize(d.free)} free)</button>`).join("");
+    $("offerQuickDrives").querySelectorAll("button[data-qd-all]").forEach((b) => b.addEventListener("click", () => {
+      $("offerDestDir").value = b.dataset.qdAll;
+      for (const g of groups) state.offerDestMap[g.root] = b.dataset.qdAll;
+      renderOfferGroups();
+      refreshOfferFreeSpaces();
     }));
-    $("offerSpaceHint").textContent = "";
+
+    function renderOfferGroups() {
+      const gb = $("offerGroupsBox");
+      gb.innerHTML = groups.map((g, idx) => {
+        const treeHtml = renderTreeHtml(g.tree);
+        return `<div class="og-card">
+          <div class="og-top">
+            <span><strong>${g.is_dir ? "📁" : "📄"} ${esc(g.root)}</strong> <span class="tag blue">${g.file_count} file(s) · ${fmtSize(g.total_bytes)}</span></span>
+          </div>
+          ${treeHtml ? `<div class="og-tree">${treeHtml}</div>` : ""}
+          <div class="inline-row">
+            <span class="muted-inline">Save to:</span>
+            <input type="text" class="win-input og-dest-inp" data-og-root="${esc(g.root)}" value="${esc(state.offerDestMap[g.root] || defaultDir)}" style="flex:1;" />
+            <button type="button" class="win-btn" data-og-browse="${esc(g.root)}">Browse…</button>
+            ${drives.slice(0, 4).map((d) => `<button type="button" class="qd-btn" data-og-drv="${esc(d.path)}CopyFi" data-og-root="${esc(g.root)}">${esc(d.letter)}:</button>`).join("")}
+          </div>
+        </div>`;
+      }).join("");
+      gb.querySelectorAll("input.og-dest-inp").forEach((inp) => inp.addEventListener("input", () => {
+        state.offerDestMap[inp.dataset.ogRoot] = inp.value.trim();
+        refreshOfferFreeSpaces();
+      }));
+      gb.querySelectorAll("button[data-og-browse]").forEach((b) => b.addEventListener("click", async () => {
+        const r = await api("/api/pick/folder", { title: `Destination for "${b.dataset.ogBrowse}"` });
+        if (r.path) { state.offerDestMap[b.dataset.ogBrowse] = r.path; renderOfferGroups(); refreshOfferFreeSpaces(); }
+      }));
+      gb.querySelectorAll("button[data-og-drv]").forEach((b) => b.addEventListener("click", () => {
+        state.offerDestMap[b.dataset.ogRoot] = b.dataset.ogDrv;
+        renderOfferGroups();
+        refreshOfferFreeSpaces();
+      }));
+    }
+
+    renderOfferGroups();
+    $("btnOfferApplyAll").onclick = () => {
+      const v = $("offerDestDir").value.trim();
+      for (const g of groups) state.offerDestMap[g.root] = v;
+      renderOfferGroups();
+      refreshOfferFreeSpaces();
+    };
+    $("btnOfferAccept").disabled = false;
+    refreshOfferFreeSpaces();
     openModal("modalOffer");
   }
 
@@ -1124,9 +1270,32 @@
     es.addEventListener("bluetooth", (e) => { if (!state.data) return; state.data.bluetooth = JSON.parse(e.data); renderHeader(); renderDevices(); });
     es.addEventListener("shares", (e) => { if (!state.data) return; state.data.shares = JSON.parse(e.data).shares || []; renderDisks(); renderSharedDisksTab(); renderExplorerTab(); });
     es.addEventListener("handshake_request", (e) => { const hs = JSON.parse(e.data); if (!state.pendingHandshakes.find((x) => x.session_id === hs.session_id)) state.pendingHandshakes.push(hs); checkModalQueue(); });
-    es.addEventListener("handshake_closed", (e) => { const { session_id } = JSON.parse(e.data); state.pendingHandshakes = state.pendingHandshakes.filter((x) => x.session_id !== session_id); if (state.currentHs && state.currentHs.session_id === session_id) { closeModals(); state.currentHs = null; checkModalQueue(); } });
+    es.addEventListener("peer_shares_changed", (e) => {
+      const p = JSON.parse(e.data);
+      if (state.remote.host && (state.remote.host === p.host || Number(state.remote.port) === Number(p.share_port))) {
+        loadRemoteShares(state.remote.host, state.remote.port, state.remote.peerName, true);
+      }
+    });
+    es.addEventListener("handshake_closed", (e) => {
+      const d = JSON.parse(e.data);
+      state.pendingHandshakes = state.pendingHandshakes.filter((x) => x.session_id !== d.session_id);
+      if (state.currentHs && state.currentHs.session_id === d.session_id) { closeModals(); state.currentHs = null; checkModalQueue(); }
+      if (d.accepted) autoLoadActivePeerShares(true);
+    });
     es.addEventListener("handshake_outbound_sas", (e) => { const d = JSON.parse(e.data); $("hsOutDesc").textContent = `Ask ${d.peer_name} to confirm this code & click Accept:`; $("hsOutCode").textContent = d.sas_code; openModal("modalHsOut"); });
-    es.addEventListener("handshake_outbound_done", () => closeModals());
+    es.addEventListener("handshake_outbound_done", (e) => {
+      const d = JSON.parse(e.data);
+      closeModals();
+      if (d.ok && d.roles && d.roles.includes("browse")) {
+        loadState().then(() => {
+          const s = getActiveSession();
+          if (s) {
+            loadRemoteShares(s.peer_host, s.peer_port, s.peer_name, true);
+            openRemoteInExplorerOnly(s.peer_host, s.peer_port, "");
+          }
+        });
+      }
+    });
     es.addEventListener("transfer_offer", (e) => { const o = JSON.parse(e.data); if (!state.pendingOffers.find((x) => x.transfer_id === o.transfer_id)) state.pendingOffers.push(o); checkModalQueue(); });
     es.addEventListener("offer_closed", (e) => { const { transfer_id } = JSON.parse(e.data); state.pendingOffers = state.pendingOffers.filter((x) => x.transfer_id !== transfer_id); if (state.currentOffer && state.currentOffer.transfer_id === transfer_id) { closeModals(); state.currentOffer = null; checkModalQueue(); } });
     es.addEventListener("transfer_update", (e) => { const t = JSON.parse(e.data); state.resumableTransfers.delete(t.transfer_id); state.activeTransfers.set(t.transfer_id, t); renderTasks(); renderHeader(); });
@@ -1193,15 +1362,32 @@
     await runLocalCopy(items);
   });
 
-  // 2-Mode Switcher events
-  $("modeTransfer").addEventListener("click", () => setAppMode("transfer"));
-  $("modeSharing").addEventListener("click", () => setAppMode("sharing"));
   $("btnSharedRefresh").addEventListener("click", () => {
     renderSharedDisksTab();
     const s = getActiveSession();
-    if (s) loadRemoteShares(s.peer_host, s.peer_port, s.peer_name);
+    if (s) loadRemoteShares(s.peer_host, s.peer_port, s.peer_name, false);
     toast("info", "Refreshed shared disks");
   });
+  $("btnEnableWebClient").addEventListener("click", async () => {
+    $("wcStatusMsg").textContent = "Requesting administrator approval to start Windows WebClient…";
+    const r = await api("/api/webclient/enable", {});
+    if (!r.ok) { $("wcStatusMsg").textContent = r.error; return; }
+    $("wcStatusMsg").textContent = "Starting WebClient… opening Windows File Explorer shortly.";
+    setTimeout(async () => {
+      const req = state.pendingWebClientReq;
+      if (!req) return;
+      const retry = await api("/api/open/webdav", req);
+      if (retry.ok) { closeModals(); toast("success", `Opened ${retry.path} in Windows Explorer`); }
+      else $("wcStatusMsg").textContent = retry.error || "WebClient still starting — click again in a moment.";
+    }, 2500);
+  });
+
+  // Live 2.5s sync when Shared Disks tab is open so stopped shares vanish instantly!
+  setInterval(() => {
+    if ($("rtab-shared") && $("rtab-shared").classList.contains("active") && state.remote.host) {
+      loadRemoteShares(state.remote.host, state.remote.port, state.remote.peerName, true);
+    }
+  }, 2500);
 
   // Shared Disks tab events
   $("btnSharedPickFolders").addEventListener("click", () => openMultiFolderPicker(""));
@@ -1220,7 +1406,7 @@
   document.querySelectorAll("[data-copy-el]").forEach((b) => b.addEventListener("click", () => copyText($(b.dataset.copyEl).textContent)));
 
   $("btnDiskRefresh").addEventListener("click", async () => { await api("/api/disks/refresh", {}); await loadState(); toast("info", "Disks refreshed"); });
-  $("btnClearQueue").addEventListener("click", () => { state.checkedPaths.clear(); state.queuedItems = []; updateSelectionCounters(); renderDisks(); renderQueue(); });
+  $("btnClearQueue").addEventListener("click", () => { state.checkedPaths.clear(); state.queuedItems = []; state.queueExcluded.clear(); updateSelectionCounters(); renderDisks(); renderQueue(); });
   $("btnClearLogs").addEventListener("click", () => api("/api/logs/clear", {}));
   $("btnClearHistory").addEventListener("click", () => api("/api/history/clear", {}));
   $("btnStripDisconnect").addEventListener("click", () => { const s = getActiveSession(); if (s) api("/api/sessions/unpair", { session_id: s.session_id }); });
@@ -1272,10 +1458,11 @@
   $("btnOfferAccept").addEventListener("click", async () => {
     if (!state.currentOffer) return;
     const dest = $("offerDestDir").value.trim();
-    if (!dest) { toast("error", "Please choose a destination folder first."); return; }
+    if (!dest && !Object.values(state.offerDestMap || {}).some(Boolean)) { toast("error", "Please choose destination folder(s) first."); return; }
     const tid = state.currentOffer.transfer_id;
+    const dmap = { ...state.offerDestMap };
     closeModals();
-    await api("/api/transfer/decide", { transfer_id: tid, accepted: true, dest_dir: dest });
+    await api("/api/transfer/decide", { transfer_id: tid, accepted: true, dest_dir: dest, dest_map: dmap });
     state.currentOffer = null;
     setRightTab("tasks");
     checkModalQueue();

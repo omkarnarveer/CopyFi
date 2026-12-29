@@ -28,12 +28,14 @@ class DiscoveryService:
         get_self_info: Callable[[], dict],
         discovery_port: int,
         on_change: Optional[Callable[[List[dict]], None]] = None,
+        on_peer_shares_change: Optional[Callable[[dict], None]] = None,
         bind_interface: str = "auto",
     ) -> None:
         self._get_self_info = get_self_info
         self.discovery_port = int(discovery_port)
         self._bind_interface = bind_interface
         self._on_change = on_change
+        self._on_peer_shares_change = on_peer_shares_change
         self._peers: Dict[str, dict] = {}
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -204,6 +206,7 @@ class DiscoveryService:
             "os": str(msg.get("os") or "Unknown"),
             "version": str(msg.get("version") or "1.0"),
             "shared_count": int(msg.get("shared_count") or 0),
+            "shares_rev": int(msg.get("shares_rev") or 0),
             "require_pin": bool(msg.get("require_pin", False)),
             "bt_addr": str(msg.get("bt_addr") or ""),
             "bt_channel": int(msg.get("bt_channel") or 0),
@@ -213,6 +216,7 @@ class DiscoveryService:
         }
 
         changed = False
+        shares_changed = False
         with self._lock:
             prev = self._peers.get(device_id)
             if prev is None:
@@ -221,7 +225,9 @@ class DiscoveryService:
             else:
                 if prev.get("manual"):
                     peer["manual"] = True
-                for k in ("device_name", "host", "share_port", "shared_count", "require_pin", "bt_addr", "bt_channel"):
+                if prev.get("shared_count") != peer.get("shared_count") or prev.get("shares_rev") != peer.get("shares_rev"):
+                    shares_changed = True
+                for k in ("device_name", "host", "share_port", "shared_count", "shares_rev", "require_pin", "bt_addr", "bt_channel"):
                     if prev.get(k) != peer.get(k):
                         changed = True
                         break
@@ -233,6 +239,11 @@ class DiscoveryService:
 
         if changed:
             self._emit_change()
+        if shares_changed and self._on_peer_shares_change:
+            try:
+                self._on_peer_shares_change(dict(peer))
+            except Exception:
+                pass
 
     def _announce_loop(self) -> None:
         # Rapid burst at startup for instant discovery

@@ -109,6 +109,7 @@ class CopyFiEngine:
         self._active_session_id: str = ""
         self._desktop_notifier = None
         self._exit_handler = None
+        self._shares_rev = 1
         self._active_transfers: Dict[str, dict] = {}
         self._cancel_events: Dict[str, threading.Event] = {}
         self._pause_events: Dict[str, threading.Event] = {}
@@ -124,6 +125,7 @@ class CopyFiEngine:
             get_self_info=self.get_public_info,
             discovery_port=int(self.config.get("discovery_port", 38525)),
             on_change=lambda peers: self.events.publish("peers", {"peers": peers}),
+            on_peer_shares_change=lambda peer: self.events.publish("peer_shares_changed", peer),
             bind_interface=str(self.config.get("bind_interface", "auto")),
         )
 
@@ -248,6 +250,7 @@ class CopyFiEngine:
             "share_port": self.actual_share_port,
             "os": "Windows" if sys.platform == "win32" else sys.platform,
             "shared_count": len(enabled_shares),
+            "shares_rev": self._shares_rev,
             "require_pin": bool(cfg.get("require_pin", False)),
             "require_handshake": bool(cfg.get("require_handshake", True)),
             "enc_supported": gcm_available(),
@@ -690,10 +693,12 @@ class CopyFiEngine:
         self._emit_shares()
 
     def _emit_shares(self) -> None:
+        self._shares_rev += 1
         shares = self.config.get("shares", [])
         enriched = [{**s, "exists": Path(s["path"]).exists()} for s in shares]
-        self.events.publish("shares", {"shares": enriched})
+        self.events.publish("shares", {"shares": enriched, "shares_rev": self._shares_rev})
         self.discovery.announce_now()
+        threading.Timer(0.3, self.discovery.announce_now).start()
 
     # ------------------------------------------------------------------
     # Settings
@@ -774,14 +779,14 @@ class CopyFiEngine:
         trusted = self.config.get("trusted_devices", [])
         return any(t.get("device_id") == sender_id for t in trusted)
 
-    def _await_offer_decision(self, offer: dict, paired_session: Optional[dict] = None, timeout: float = 75.0) -> Tuple[bool, Optional[Path], str]:
+    def _await_offer_decision(self, offer: dict, paired_session: Optional[dict] = None, timeout: float = 120.0) -> Tuple[bool, Optional[Path], dict, str]:
         transfer_id = offer["transfer_id"]
         default_dir = Path(str(self.config.get("receive_dir")))
         default_dir.mkdir(parents=True, exist_ok=True)
-        default_policy = str(self.config.get("conflict_policy", "resume"))
+        default_policy = str(self.config.get("conflict_policy", "merge"))
 
         if self._is_trusted(str(offer.get("sender_id") or ""), paired_session=paired_session):
-            return True, default_dir, default_policy
+            return True, default_dir, {}, default_policy
 
         ev = threading.Event()
         holder = {"offer": offer, "event": ev, "decision": None}
@@ -800,14 +805,22 @@ class CopyFiEngine:
 
         if not answered or not holder["decision"]:
             self.events.publish("offer_closed", {"transfer_id": transfer_id, "reason": "timeout"})
-            return False, None, default_policy
+            return False, None, {}, default_policy
 
         dec = holder["decision"]
         if not dec.get("accepted"):
-            return False, None, default_policy
+            return False, None, {}, default_policy
 
         dest = Path(str(dec.get("dest_dir") or default_dir))
         dest.mkdir(parents=True, exist_ok=True)
+        dest_map: dict = {}
+        raw_map = dec.get("dest_map") or {}
+        if isinstance(raw_map, dict):
+            for k, v in raw_map.items():
+                if v and str(v).strip():
+                    p = Path(str(v).strip())
+                    p.mkdir(parents=True, exist_ok=True)
+                    dest_map[str(k)] = str(p)
         if dec.get("trust_sender") and offer.get("sender_id"):
             trusted = list(self.config.get("trusted_devices", []))
             sid = offer["sender_id"]
@@ -815,40 +828,92 @@ class CopyFiEngine:
                 trusted.append({"device_id": sid, "device_name": offer.get("sender_name", sid)})
                 self.config.update({"trusted_devices": trusted})
 
-        return True, dest, str(dec.get("conflict_policy") or default_policy)
+        return True, dest, dest_map, str(dec.get("conflict_policy") or default_policy)
 
-    def decide_offer(self, transfer_id: str, accepted: bool, dest_dir: str = "", trust_sender: bool = False) -> bool:
+    def decide_offer(self, transfer_id: str, accepted: bool, dest_dir: str = "", dest_map: Optional[dict] = None, trust_sender: bool = False) -> bool:
         with self._lock:
             holder = self._pending_offers.get(transfer_id)
             if not holder:
                 return False
-            holder["decision"] = {"accepted": bool(accepted), "dest_dir": dest_dir, "trust_sender": bool(trust_sender)}
+            holder["decision"] = {
+                "accepted": bool(accepted),
+                "dest_dir": dest_dir,
+                "dest_map": dest_map or {},
+                "trust_sender": bool(trust_sender),
+            }
             holder["event"].set()
         self.events.publish("offer_closed", {"transfer_id": transfer_id, "accepted": bool(accepted)})
         return True
+
+    @staticmethod
+    def _build_offer_groups(files: List[dict]) -> List[dict]:
+        """Group incoming offer files into top-level roots + compact nested hierarchy for receiver inspection."""
+        groups: Dict[str, dict] = {}
+        for f in files:
+            if not isinstance(f, dict):
+                continue
+            rel = sanitize_relpath(str(f.get("rel_path") or f.get("name") or "file"))
+            size = max(0, int(f.get("size") or 0))
+            parts = rel.split("/")
+            root = parts[0]
+            g = groups.get(root)
+            if g is None:
+                g = {
+                    "root": root,
+                    "is_dir": len(parts) > 1,
+                    "file_count": 0,
+                    "total_bytes": 0,
+                    "tree": {},  # nested dict of folders/files (capped for fast UI rendering)
+                    "_nodes": 0,
+                }
+                groups[root] = g
+            g["file_count"] += 1
+            g["total_bytes"] += size
+            if g["_nodes"] < 150:
+                cur = g["tree"]
+                for idx, seg in enumerate(parts[1:5]):
+                    is_leaf = (idx == len(parts) - 2) or (idx == 3 and len(parts) > 5)
+                    if is_leaf and len(parts) - 1 == idx + 1:
+                        cur[seg] = {"_file": True, "size": size}
+                        g["_nodes"] += 1
+                    else:
+                        node = cur.get(seg)
+                        if not isinstance(node, dict) or node.get("_file"):
+                            cur[seg] = {"_dir": True, "children": {}, "count": 0, "bytes": 0}
+                            g["_nodes"] += 1
+                        cur[seg]["count"] += 1
+                        cur[seg]["bytes"] += size
+                        cur = cur[seg]["children"]
+        out = []
+        for g in groups.values():
+            g.pop("_nodes", None)
+            out.append(g)
+        out.sort(key=lambda x: (not x["is_dir"], -x["total_bytes"], x["root"].lower()))
+        return out
 
     def handle_incoming_offer(self, offer_payload: dict, paired_session: Optional[dict] = None) -> dict:
         resume_tid = str(offer_payload.get("resume_transfer_id") or "").strip()
         if resume_tid:
             existing_job = self.jobs.get(resume_tid)
             if existing_job and existing_job.get("direction") == "incoming":
-                # Resume existing incoming job seamlessly!
                 self._restore_incoming_runtime(existing_job)
                 self.jobs.update(resume_tid, {"status": "active", "error": ""}, force_flush=True)
                 self._on_transfer_event("start", self.jobs.get_summary(resume_tid) or {})
                 return {"accepted": True, "transfer_id": resume_tid, "resumed": True}
 
         transfer_id = str(uuid.uuid4())
+        raw_files = offer_payload.get("files") or []
         offer = {
             "transfer_id": transfer_id,
             "direction": "incoming",
             **offer_payload,
+            "groups": self._build_offer_groups(raw_files),
             "files_preview": [
                 {"name": str(f.get("name") or f.get("rel_path") or "file"), "size": int(f.get("size") or 0)}
-                for f in (offer_payload.get("files") or [])[:15]
+                for f in raw_files[:15]
             ],
         }
-        accepted, dest_dir, conflict_policy = self._await_offer_decision(offer, paired_session=paired_session)
+        accepted, dest_dir, dest_map, conflict_policy = self._await_offer_decision(offer, paired_session=paired_session)
         if not accepted or dest_dir is None:
             return {"accepted": False, "reason": "Declined by receiver"}
 
@@ -860,7 +925,7 @@ class CopyFiEngine:
                 "bytes_done": 0,
                 "status": "pending",
             }
-            for f in (offer_payload.get("files") or [])
+            for f in raw_files
         ]
         job = {
             "transfer_id": transfer_id,
@@ -873,6 +938,7 @@ class CopyFiEngine:
             "session_id": offer.get("session_id", ""),
             "encrypted": bool(offer.get("encrypted", False)),
             "dest_dir": str(dest_dir),
+            "dest_map": dest_map,
             "conflict_policy": conflict_policy,
             "file_count": len(job_files),
             "total_bytes": int(offer["total_bytes"]),
@@ -898,7 +964,8 @@ class CopyFiEngine:
             sess = {
                 "transfer_id": tid,
                 "dest_dir": job["dest_dir"],
-                "conflict_policy": job.get("conflict_policy", "resume"),
+                "dest_map": dict(job.get("dest_map") or {}),
+                "conflict_policy": job.get("conflict_policy", "merge"),
                 "cancel_ev": cancel_ev,
                 "pause_ev": pause_ev,
                 "bytes_done": int(job.get("bytes_done", 0)),
@@ -927,11 +994,22 @@ class CopyFiEngine:
             return self._restore_incoming_runtime(job)
         return None
 
+    def resolve_incoming_dest(self, transfer_id: str, relpath: str) -> Optional[Path]:
+        sess = self.get_or_restore_incoming_session(transfer_id)
+        if not sess:
+            return None
+        safe_rel = sanitize_relpath(relpath)
+        root = safe_rel.split("/")[0]
+        mapped = (sess.get("dest_map") or {}).get(root)
+        return Path(mapped) if mapped else Path(sess["dest_dir"])
+
     def get_incoming_file_offset(self, transfer_id: str, relpath: str, expected_size: int, expected_sha: str = "") -> dict:
         sess = self.get_or_restore_incoming_session(transfer_id)
         if not sess:
             return {"ok": False, "error": "Transfer session not found"}
-        dest_dir = Path(sess["dest_dir"])
+        dest_dir = self.resolve_incoming_dest(transfer_id, relpath)
+        if dest_dir is None:
+            return {"ok": False, "error": "Destination not found"}
         safe_rel = sanitize_relpath(relpath)
         target = dest_dir.joinpath(*safe_rel.split("/"))
         policy = str(sess.get("conflict_policy", "merge"))
@@ -947,12 +1025,14 @@ class CopyFiEngine:
     def _handle_bt_offer_blocking(self, offer: dict) -> Tuple[bool, Optional[Path], str]:
         offer_copy = {
             **offer,
+            "groups": self._build_offer_groups(offer.get("files") or []),
             "files_preview": [
                 {"name": str(f.get("name") or f.get("rel_path") or "file"), "size": int(f.get("size") or 0)}
                 for f in (offer.get("files") or [])[:15]
             ],
         }
-        return self._await_offer_decision(offer_copy)
+        accepted, dest_dir, _dest_map, policy = self._await_offer_decision(offer_copy)
+        return accepted, dest_dir, policy
 
     def record_incoming_progress(self, transfer_id: str, relpath: str, nbytes: int, file_bytes: Optional[int] = None, force_flush: bool = False) -> None:
         if file_bytes is not None:
@@ -1551,18 +1631,13 @@ class CopyFiEngine:
         return open_in_explorer(path, select_file=select_file)
 
     def open_webdav_in_explorer(self, host: str, port: int, slug: str = "") -> dict:
-        """
-        Open a remote WebDAV shared disk/folder in Windows File Explorer.
-        Uses \\\\host@port\\DavWWWRoot\\dav\\<slug> when WebClient service is running,
-        otherwise falls back to opening the HTTP WebDAV URL and returns the exact Map Drive path.
-        """
-        import re, subprocess, webbrowser
+        """Open a remote WebDAV shared disk/folder ONLY in Windows File Explorer (never opens a browser page)."""
+        import re, subprocess
         clean_host = host.strip()
         clean_slug = re.sub(r'[<>:"/\\|?*]', "_", (slug or "").strip()).strip("/")
         unc = rf"\\{clean_host}@{int(port)}\DavWWWRoot\dav" + (rf"\{clean_slug}" if clean_slug else "")
         http_url = f"http://{clean_host}:{int(port)}/dav/" + (f"{clean_slug}/" if clean_slug else "")
         if sys.platform == "win32":
-            # Check if Windows WebClient service is running (needed for Explorer UNC WebDAV)
             webclient_running = False
             try:
                 proc = subprocess.run(
@@ -1573,23 +1648,45 @@ class CopyFiEngine:
                 webclient_running = "RUNNING" in (proc.stdout or "").upper()
             except OSError:
                 pass
-            if webclient_running:
-                try:
-                    subprocess.Popen(["explorer.exe", unc])
-                    return {"ok": True, "mode": "explorer", "path": unc, "http_url": http_url}
-                except OSError:
-                    pass
-            # Fallback: open WebDAV directory in default browser/Explorer HTTP handler
-            webbrowser.open(http_url)
-            return {
-                "ok": True,
-                "mode": "http_fallback",
-                "path": unc,
-                "http_url": http_url,
-                "note": "Opened WebDAV in browser (enable Windows 'WebClient' service to browse directly in File Explorer).",
-            }
-        webbrowser.open(http_url)
-        return {"ok": True, "mode": "browser", "path": http_url, "http_url": http_url}
+            if not webclient_running:
+                return {
+                    "ok": False,
+                    "needs_webclient": True,
+                    "path": unc,
+                    "http_url": http_url,
+                    "error": "Windows 'WebClient' service is not running. Enable it once to browse remote shared drives directly in Windows File Explorer.",
+                }
+            try:
+                subprocess.Popen(["explorer.exe", unc])
+                return {"ok": True, "mode": "explorer", "path": unc, "http_url": http_url}
+            except OSError as exc:
+                return {"ok": False, "error": str(exc), "path": unc}
+        return {"ok": False, "error": f"Mount in OS File Explorer: {http_url}", "path": http_url}
+
+    def enable_windows_webclient(self) -> dict:
+        """Trigger standard Windows UAC prompt (user-initiated only) to start WebClient service for Explorer WebDAV."""
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Windows only"}
+        import ctypes
+        cmd = "sc config WebClient start= auto & sc start WebClient"
+        try:
+            res = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", f"/c {cmd}", None, 0)
+            if res > 32:
+                return {"ok": True, "message": "Starting Windows WebClient service…"}
+            return {"ok": False, "error": "Permission prompt was cancelled or declined"}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def get_drive_free_space(self, path_str: str) -> dict:
+        """Return drive root + free/total bytes for pre-flight disk-full verification."""
+        import shutil
+        p = Path(path_str)
+        drive_root = (p.drive + "\\") if p.drive else str(p.anchor or p)
+        try:
+            usage = shutil.disk_usage(drive_root if Path(drive_root).exists() else str(Path.home()))
+            return {"ok": True, "drive": drive_root, "free": usage.free, "total": usage.total, "used": usage.used}
+        except OSError as exc:
+            return {"ok": False, "drive": drive_root, "error": str(exc), "free": 0, "total": 0}
 
     def bt_send_wizard(self) -> bool:
         return open_windows_bt_send_wizard()

@@ -739,50 +739,81 @@ input, select, textarea { user-select: text; }
   flex-wrap: wrap;
 }
 
-/* 2-Mode Switcher Strip (Transfer vs Sharing) */
-.mode-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 5px 10px;
-  background: #F4F6F8;
-  border-bottom: 1px solid #C8C8C8;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-.mode-tabs { display: flex; gap: 6px; }
-.mode-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 13px;
-  font-size: 12px;
-  font-family: inherit;
-  border: 1px solid #C0C6CC;
-  background: #FFFFFF;
-  color: #333333;
-  cursor: pointer;
-  border-radius: 2px;
-}
-.mode-btn span { font-size: 11px; color: #666666; }
-.mode-btn:hover { background: #EBF4FC; border-color: #66A8E0; }
-.mode-btn.active {
-  background: #0078D7;
-  border-color: #005A9E;
-  color: #FFFFFF;
-}
-.mode-btn.active span { color: #DCEEFF; }
-.mode-btn.sharing-active {
-  background: #0E7A48;
-  border-color: #095C36;
-  color: #FFFFFF;
-}
-.mode-btn.sharing-active span { color: #D7F5E6; }
-.mode-hint { font-size: 11.5px; color: #555555; }
 .sd-section-title {
   font-size: 12px;
   font-weight: 700;
   color: #1F1F1F;
   margin-bottom: 7px;
 }
+
+/* Queue Grouping */
+.q-group {
+  border: 1px solid #C4CCD4;
+  background: #FFFFFF;
+}
+.q-group-head {
+  background: #F0F4F8;
+  border-bottom: 1px solid #D0D7DE;
+  padding: 6px 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 600;
+}
+.q-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 10px;
+  border-bottom: 1px solid #EFEFEF;
+}
+.q-item-row:last-child { border-bottom: none; }
+.q-item-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.q-item-left code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Incoming Hierarchy & Multi-Destination Routing */
+.offer-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  margin: 6px 0 10px;
+}
+.og-card {
+  border: 1px solid #BFC7D1;
+  background: #FFFFFF;
+  padding: 8px 10px;
+}
+.og-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.og-tree {
+  background: #FAFAFA;
+  border: 1px solid #E5E5E5;
+  padding: 5px 8px;
+  margin: 5px 0;
+  max-height: 110px;
+  overflow-y: auto;
+  font-size: 11px;
+  font-family: Consolas, monospace;
+}
+.og-tree details { margin-left: 10px; }
+.og-tree summary { cursor: pointer; color: #0F172A; }
+.og-leaf { margin-left: 16px; color: #444444; }
+.space-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid #D0D7DE;
+  background: #F6F8FA;
+  font-size: 11.5px;
+}
+.sp-ok { color: #0E7A48; font-weight: 600; }
+.sp-err { color: #B31B1B; font-weight: 700; }

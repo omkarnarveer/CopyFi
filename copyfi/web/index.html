@@ -131,21 +131,6 @@
       </div>
     </div>
 
-    <!-- 2-Mode Switcher Strip (Transfer vs Sharing) -->
-    <div class="mode-bar">
-      <div class="mode-tabs">
-        <button class="mode-btn active" id="modeTransfer" data-mode="transfer" title="Copy files, folders, or entire drives between devices with Merge, Resume & Encryption">
-          <strong>⇄ Transfer Mode</strong>
-          <span>Copy data between devices</span>
-        </button>
-        <button class="mode-btn" id="modeSharing" data-mode="sharing" title="Live access to shared disks & folders with Read / Read+Write / Full permissions — no copying needed">
-          <strong>⇄ Sharing Mode</strong>
-          <span>Access &amp; Read/Write shared drives</span>
-        </button>
-      </div>
-      <div class="mode-hint" id="modeHint">Transfer Mode: Select drives/folders to copy to another device or local destination.</div>
-    </div>
-
     <!-- Main Two-Pane Workspace (Exact Macrium Reflect Structure) -->
     <div class="workspace">
       <!-- Left Pane -->
@@ -294,24 +279,22 @@
           </div>
         </section>
 
-        <!-- TAB 2: Selected Queue -->
+        <!-- TAB 2: Selected Queue (Final Review grouped by source drive!) -->
         <section class="rtab-body" id="rtab-queue">
           <div class="section-bar">
             <div>
-              <strong>Selected Items Ready to Share</strong>
-              <div class="muted-inline">No file-type, hidden-file, or size restrictions. Files, folders &amp; partitions can be mixed together.</div>
+              <strong>Selected Queue — Final Check Before Sharing</strong>
+              <div class="muted-inline">Mix entire drives, multiple folders, or files from different drives. Check/uncheck items, add or remove, then click <strong>Share Now →</strong>.</div>
             </div>
             <div class="inline-row">
               <button class="win-btn" data-cmd="add-files">+ Add Files…</button>
-              <button class="win-btn" data-cmd="add-folder">+ Add Folder…</button>
+              <button class="win-btn" data-cmd="add-folder">+ Add Folders…</button>
+              <button class="win-btn" data-cmd="tab-disks">+ Check Drives</button>
               <button class="win-btn" id="btnClearQueue">Clear All</button>
-              <button class="win-btn primary" data-cmd="share">Share Now…</button>
+              <button class="win-btn primary" data-cmd="share">Share Now (<span id="queueSendCount">0</span>) →</button>
             </div>
           </div>
-          <table class="classic-table" id="queueTable">
-            <thead><tr><th>Type</th><th>Name / Path</th><th>Action</th></tr></thead>
-            <tbody id="queueTbody"></tbody>
-          </table>
+          <div id="queueGroupedBox" class="disks-container"></div>
         </section>
 
         <!-- TAB 3: Network Peers & Bluetooth -->
@@ -487,26 +470,49 @@
       </div>
     </div>
 
-    <!-- Step 3 (CRITICAL): Receiver Chooses Destination Path Before Transfer Begins! -->
-    <div class="win-modal hidden" id="modalOffer">
-      <div class="wm-head">Step 3: Incoming Transfer — Choose Destination Path</div>
+    <!-- Step 3 (CRITICAL): Receiver Views Hierarchy, Sets Multiple Destinations & Free-Space Check! -->
+    <div class="win-modal wide hidden" id="modalOffer">
+      <div class="wm-head">Step 3: Incoming Data — Hierarchy, Destinations &amp; Free-Space Check</div>
       <div class="wm-body">
         <div id="offerDesc" style="font-weight:600;margin-bottom:6px;">—</div>
         <div id="offerMsg" class="offer-note hidden"></div>
-        <div id="offerFiles" class="offer-list"></div>
-        <div class="field-blk" style="margin-top:10px;">
-          <label><strong>Destination Folder (required before receiving starts):</strong></label>
+
+        <div class="field-blk" style="background:#F5F7FA;border:1px solid #D0D7DE;padding:8px;">
+          <label><strong>Apply Default Destination to All Items:</strong></label>
           <div class="inline-row">
             <input type="text" class="win-input" id="offerDestDir" style="flex:1;" />
             <button class="win-btn" id="btnOfferBrowse">Browse…</button>
+            <button class="win-btn" id="btnOfferApplyAll">Apply to All</button>
           </div>
           <div class="quick-drives" id="offerQuickDrives"></div>
-          <div class="space-hint" id="offerSpaceHint"></div>
         </div>
+
+        <div style="margin-top:8px;"><strong>Incoming Hierarchy &amp; Per-Drive / Per-Folder Destinations:</strong></div>
+        <div id="offerGroupsBox" class="offer-groups"></div>
+
+        <div id="offerSpaceSummary" class="space-summary"></div>
       </div>
       <div class="wm-foot">
         <button class="win-btn" id="btnOfferDecline">Decline</button>
         <button class="win-btn primary" id="btnOfferAccept">Start Receiving →</button>
+      </div>
+    </div>
+
+    <!-- Windows Explorer WebClient Prompt (NEVER opens browser!) -->
+    <div class="win-modal hidden" id="modalWebClient">
+      <div class="wm-head">Enable Windows File Explorer Access</div>
+      <div class="wm-body">
+        <p style="margin-top:0;">CopyFi opens remote shared drives directly in <strong>Windows File Explorer</strong> (not a browser page).</p>
+        <p class="muted-inline">Windows' built-in <strong>WebClient</strong> service is currently stopped on this PC. Click <strong>Enable Explorer Access</strong> once (UAC prompt) to view and read/write shared drives in File Explorer:</p>
+        <div class="copy-line" style="margin:10px 0;">
+          <code id="wcUncPath">—</code>
+          <button class="win-btn" data-copy-el="wcUncPath">Copy</button>
+        </div>
+        <div id="wcStatusMsg" class="muted-inline"></div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Cancel</button>
+        <button class="win-btn primary" id="btnEnableWebClient">Enable Explorer Access &amp; Open</button>
       </div>
     </div>
 

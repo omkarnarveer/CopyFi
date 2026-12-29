@@ -287,9 +287,18 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                     str(body.get("transfer_id") or ""),
                     bool(body.get("accepted")),
                     dest_dir=str(body.get("dest_dir") or ""),
+                    dest_map=body.get("dest_map") if isinstance(body.get("dest_map"), dict) else None,
                     trust_sender=bool(body.get("trust_sender", False)),
                 )
                 return self._send_json(200, {"ok": ok})
+
+            if path == "/api/webclient/enable":
+                return self._send_json(200, self.engine.enable_windows_webclient())
+
+            if path == "/api/fs/free_space":
+                paths = list(body.get("paths") or [])
+                out = {str(p): self.engine.get_drive_free_space(str(p)) for p in paths}
+                return self._send_json(200, {"ok": True, "spaces": out})
 
             if path == "/api/transfer/pause":
                 ok = self.engine.pause_transfer(str(body.get("transfer_id") or ""))
