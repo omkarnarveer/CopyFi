@@ -131,6 +131,21 @@
       </div>
     </div>
 
+    <!-- 2-Mode Switcher Strip (Transfer vs Sharing) -->
+    <div class="mode-bar">
+      <div class="mode-tabs">
+        <button class="mode-btn active" id="modeTransfer" data-mode="transfer" title="Copy files, folders, or entire drives between devices with Merge, Resume & Encryption">
+          <strong>⇄ Transfer Mode</strong>
+          <span>Copy data between devices</span>
+        </button>
+        <button class="mode-btn" id="modeSharing" data-mode="sharing" title="Live access to shared disks & folders with Read / Read+Write / Full permissions — no copying needed">
+          <strong>⇄ Sharing Mode</strong>
+          <span>Access &amp; Read/Write shared drives</span>
+        </button>
+      </div>
+      <div class="mode-hint" id="modeHint">Transfer Mode: Select drives/folders to copy to another device or local destination.</div>
+    </div>
+
     <!-- Main Two-Pane Workspace (Exact Macrium Reflect Structure) -->
     <div class="workspace">
       <!-- Left Pane -->
@@ -250,33 +265,32 @@
           </div>
         </section>
 
-        <!-- TAB 1B: Shared Disks (mirrors Local Disks for this PC & remote peers!) -->
+        <!-- TAB 1B: Shared Disks (Exact Macrium-style disk & partition structure!) -->
         <section class="rtab-body" id="rtab-shared">
-          <div class="section-bar">
-            <div>
-              <strong>This PC's Shared Disks &amp; Folders</strong>
-              <span class="muted-inline">(Accessible from paired devices, Windows Explorer, macOS Finder &amp; Linux)</span>
-            </div>
-            <div class="inline-row">
+          <div class="disks-toolbar">
+            <button class="link-btn" id="btnSharedRefresh">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#1D7FC4" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+              Refresh Shared Disks
+            </button>
+            <span class="muted-inline">Click for Details · Double-click to open in Windows Explorer · Use Access dropdown for Read / Write / Full</span>
+            <div class="inline-row" style="margin-left:auto;">
               <button class="win-btn" id="btnSharedPickFolders">+ Share Folders…</button>
               <button class="win-btn" id="btnSharedAllRead">Share All Drives (Read)</button>
-              <button class="win-btn" data-cmd="tab-disks">Manage in Local Disks</button>
             </div>
           </div>
-          <div id="mySharedDisksBox" class="disks-container" style="margin-bottom:22px;"></div>
+
+          <div class="sd-section-title">This PC's Shared Disks &amp; Folders</div>
+          <div id="mySharedDisksBox" class="disks-container" style="margin-bottom:20px;"></div>
 
           <div class="section-bar">
-            <div>
-              <strong>Remote Shared Disks (From Other Devices)</strong>
-              <span class="muted-inline">(Click a shared disk/folder to browse or copy with Merge / No Duplicates)</span>
-            </div>
+            <div class="sd-section-title" style="margin:0;">Remote Shared Disks (Connected Device)</div>
             <div class="inline-row">
               <select id="sdPeerSelect" class="win-input"><option value="">Choose paired / online device…</option></select>
               <button class="win-btn primary" id="btnSdLoadPeer">Load Shared Disks</button>
             </div>
           </div>
           <div id="remoteSharedDisksBox" class="disks-container">
-            <div class="simple-empty">Select a paired / online device above and click <strong>Load Shared Disks</strong> to view and access its shared drives &amp; folders.</div>
+            <div class="simple-empty">Connect/pair with a device or choose one above to access its shared disks in Windows Explorer.</div>
           </div>
         </section>
 

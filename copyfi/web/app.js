@@ -13,6 +13,7 @@
     currentHs: null,
     currentOffer: null,
     remote: { host: "", port: 38526, peerName: "", shareId: "", shareName: "", path: "", shares: [], entries: [] },
+    mode: "transfer", // "transfer" | "sharing"
     logs: [],
     ctxTargetPaths: [],
     ctxPrimaryPath: "",
@@ -83,7 +84,41 @@
   function setRightTab(tab) {
     document.querySelectorAll(".rtab").forEach((b) => b.classList.toggle("active", b.dataset.rtab === tab));
     document.querySelectorAll(".rtab-body").forEach((p) => p.classList.toggle("active", p.id === `rtab-${tab}`));
+    if (tab === "shared") {
+      state.mode = "sharing";
+      $("modeTransfer").classList.remove("active");
+      $("modeSharing").classList.add("sharing-active");
+      $("modeHint").textContent = "Sharing Mode: Live access to shared disks & folders (Read-Only / Read+Write / Full) in Windows Explorer — no copying needed.";
+      autoLoadActivePeerShares();
+    } else if (tab === "disks" || tab === "queue" || tab === "tasks") {
+      state.mode = "transfer";
+      $("modeTransfer").classList.add("active");
+      $("modeSharing").classList.remove("sharing-active");
+      $("modeHint").textContent = "Transfer Mode: Select drives, folders, or files to copy between devices (Merge / No Duplicates, Pause & Resume).";
+    }
     if (tab === "explorer") loadQr();
+  }
+
+  function setAppMode(mode) {
+    state.mode = mode === "sharing" ? "sharing" : "transfer";
+    $("modeTransfer").classList.toggle("active", state.mode === "transfer");
+    $("modeSharing").classList.toggle("active", false);
+    $("modeSharing").classList.toggle("sharing-active", state.mode === "sharing");
+    $("modeHint").textContent = state.mode === "sharing"
+      ? "Sharing Mode: Live access to shared disks & folders (Read-Only / Read+Write / Full) in Windows Explorer — no copying needed."
+      : "Transfer Mode: Select drives, folders, or files to copy between devices (Merge / No Duplicates, Pause & Resume).";
+    if (state.mode === "sharing") {
+      setRightTab("shared");
+    } else {
+      setRightTab("disks");
+    }
+  }
+
+  function autoLoadActivePeerShares() {
+    const sess = getActiveSession();
+    if (sess && (!state.remote.host || state.remote.host !== sess.peer_host || Number(state.remote.port) !== Number(sess.peer_port))) {
+      loadRemoteShares(sess.peer_host, sess.peer_port, sess.peer_name);
+    }
   }
 
   function getActiveSession() {
@@ -521,33 +556,83 @@
 
   function renderSharedDisksTab() {
     const shares = (state.data && state.data.shares) || [];
+    const disks = (state.data && state.data.disks) || [];
+    const drives = (state.data && state.data.drives) || [];
     const activeCount = shares.filter((s) => s.enabled !== false).length;
     if ($("sharedTabCount")) $("sharedTabCount").textContent = String(activeCount);
     const myBox = $("mySharedDisksBox");
     if (!myBox) return;
+
+    const svgDisk = `<svg class="disk-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="13" x2="21" y2="13"/><circle cx="7" cy="16" r="1"/></svg>`;
+    const svgFolder = `<svg class="disk-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+    const svgWin = `<svg viewBox="0 0 16 16" fill="#0E7A48"><rect x="2" y="3" width="12" height="10" rx="1"/><line x1="2" y1="9" x2="14" y2="9" stroke="#FFFFFF" stroke-width="1.2"/></svg>`;
+
     if (!shares.length) {
-      myBox.innerHTML = `<div class="simple-empty">No drives or folders are shared yet. Right-click any drive in <strong>Local Disks</strong> or click <strong>+ Share Folders…</strong> above.</div>`;
+      myBox.innerHTML = `<div class="simple-empty">No drives or folders are shared yet. Click <strong>+ Share Folders…</strong>, <strong>Share All Drives</strong>, or right-click any disk in <strong>Local Disks</strong>.</div>`;
     } else {
       myBox.innerHTML = shares.map((s) => {
         const acc = s.access || (s.allow_upload ? "read_write" : "read");
-        const davUrl = `${state.data.network.webdav_url}${encodeURIComponent(s.name)}/`;
-        return `<div class="shared-grid-card">
-          <div>
-            <div><strong>${s.kind === "drive" ? "💾" : s.kind === "file" ? "📄" : "📁"} ${esc(s.name)}</strong> <span class="tag blue">${esc(s.kind)}</span></div>
-            <div class="muted-inline"><code>${esc(s.path)}</code></div>
+        const drv = drives.find((d) => d.path.toLowerCase() === String(s.path).toLowerCase());
+        const partObj = disks.flatMap((d) => d.partitions || []).find((p) => p.path && p.path.toLowerCase() === String(s.path).toLowerCase());
+        const total = drv ? drv.total : 0;
+        const used = drv ? drv.used : 0;
+        const free = drv ? drv.free : 0;
+        const pct = total > 0 ? Math.min(100, Math.round((used / total) * 1000) / 10) : 0;
+        const isFull = pct >= 85;
+        const fs = drv ? (drv.filesystem || "NTFS") : (s.kind === "file" ? "File" : "Folder");
+        const slug = String(s.name || s.id).replace(/[<>:"/\\|?*]/g, "_").trim() || s.id;
+        const davUrl = `${state.data.network.webdav_url}${encodeURIComponent(slug)}/`;
+        return `<div class="disk-block">
+          <div class="disk-header">
+            ${s.kind === "drive" ? svgDisk : svgFolder}
+            <div class="disk-title"><strong>${esc(s.name)}</strong> (${esc(s.kind)}) — <code>${esc(s.path)}</code> ${total > 0 ? `&lt;${fmtSize(total)}&gt;` : ""} <span class="tag ${acc === "full" ? "warn" : acc === "read_write" ? "ok" : "blue"}">${acc === "full" ? "Full Access" : acc === "read_write" ? "Read + Write" : "Read-Only"}</span></div>
           </div>
-          <div class="inline-row">
-            ${s.kind !== "file" ? `<select class="win-input" data-sd-acc="${esc(s.id)}">
-              <option value="read" ${acc === "read" ? "selected" : ""}>Read-Only</option>
-              <option value="read_write" ${acc === "read_write" ? "selected" : ""}>Read + Write</option>
-              <option value="full" ${acc === "full" ? "selected" : ""}>Full Access (Delete)</option>
-            </select>` : `<span class="tag">Read-Only</span>`}
-            <button class="win-btn" data-sd-copy-url="${esc(davUrl)}">Copy WebDAV URL</button>
-            <button class="win-btn" data-sd-open="${esc(s.path)}">Open</button>
-            <button class="win-btn danger" data-sd-del="${esc(s.id)}">Stop</button>
+          <div class="disk-row">
+            <div class="partitions-strip">
+              <div class="part-box" data-my-sd-path="${esc(s.path)}" data-my-sd-id="${esc(s.id)}" title="Click for Details · Double-click to open in Windows Explorer">
+                <div>
+                  <div class="part-name">${svgWin}<span>${esc(s.name)}</span></div>
+                  <div class="part-type">${esc(s.kind === "drive" ? "Shared Drive" : "Shared Folder")} - ${esc(fs)}</div>
+                </div>
+                <div class="part-bar">${total > 0 ? `<div class="part-fill ${isFull ? "full" : ""}" style="width:${pct}%"></div>` : ""}</div>
+                <div class="part-bot">
+                  <span>${total > 0 ? `${fmtSize(used)}<br>${fmtSize(total)} (${fmtSize(free)} free)` : esc(s.path)}</span>
+                  <span class="tag ok">Active</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="disk-actions-row">
+            <button class="disk-action-link" data-sd-open="${esc(s.path)}">Open in Windows Explorer…</button>
+            <button class="disk-action-link" data-sd-copy-url="${esc(davUrl)}">Copy WebDAV URL</button>
+            ${s.kind !== "file" ? `<label class="chk-line" style="font-size:11.5px;">Access:
+              <select class="win-input" style="padding:1px 4px;font-size:11px;" data-sd-acc="${esc(s.id)}">
+                <option value="read" ${acc === "read" ? "selected" : ""}>Read-Only</option>
+                <option value="read_write" ${acc === "read_write" ? "selected" : ""}>Read + Write</option>
+                <option value="full" ${acc === "full" ? "selected" : ""}>Full Access (Delete)</option>
+              </select>
+            </label>` : ""}
+            <button class="disk-action-link" data-sd-del="${esc(s.id)}" style="color:#B31B1B;">Stop Sharing</button>
           </div>
         </div>`;
       }).join("");
+
+      myBox.querySelectorAll(".part-box[data-my-sd-path]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const s = shares.find((x) => x.id === el.dataset.mySdId);
+          const partObj = disks.flatMap((d) => d.partitions || []).find((p) => p.path && p.path.toLowerCase() === String(el.dataset.mySdPath).toLowerCase());
+          if (partObj) { state.selectedPart = partObj; renderDetails(); }
+          else if (s) {
+            $("detTitle").textContent = `Shared ${s.kind} — ${s.name}`;
+            $("detSub").textContent = s.path;
+            $("detTable").innerHTML = `<tr><td>Access:</td><td>${esc(s.access || "read")}</td></tr><tr><td>WebDAV URL:</td><td>${esc(state.data.network.webdav_url + s.name)}</td></tr>`;
+          }
+        });
+        el.addEventListener("dblclick", () => {
+          api("/api/open", { path: el.dataset.mySdPath });
+          toast("info", `Opened ${el.dataset.mySdPath} in Windows Explorer`);
+        });
+      });
       myBox.querySelectorAll("select[data-sd-acc]").forEach((sel) => sel.addEventListener("change", () => {
         api("/api/shares/update", { id: sel.dataset.sdAcc, access: sel.value });
         toast("success", `Access set to ${sel.options[sel.selectedIndex].text}`);
@@ -563,8 +648,12 @@
     const r = state.remote;
     const box = $("remoteSharedDisksBox");
     if (!box) return;
+    const svgDisk = `<svg class="disk-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="13" x2="21" y2="13"/><circle cx="7" cy="16" r="1"/></svg>`;
+    const svgFolder = `<svg class="disk-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+    const svgWin = `<svg viewBox="0 0 16 16" fill="#0078D7"><path d="M1 3l6-.9v5.4H1V3zm7-1L15 1v6.5H8V2zM1 8.5h6v5.4L1 13V8.5zm7 0h7V15l-7-1V8.5z"/></svg>`;
+
     if (!r.host) {
-      box.innerHTML = `<div class="simple-empty">Select a paired / online device above and click <strong>Load Shared Disks</strong> to access its shared drives &amp; folders.</div>`;
+      box.innerHTML = `<div class="simple-empty">Connect/pair with a device or select one above to access its shared disks in Windows Explorer.</div>`;
       return;
     }
     if (!r.shares.length) {
@@ -573,22 +662,75 @@
     }
     box.innerHTML = r.shares.map((s) => {
       const accLbl = s.access === "full" ? "Full Access" : s.access === "read_write" ? "Read + Write" : "Read-Only";
-      return `<div class="shared-grid-card">
-        <div>
-          <div><strong>${s.kind === "drive" ? "💾" : s.kind === "file" ? "📄" : "📁"} ${esc(s.name)}</strong> <span class="tag ${s.access === "full" ? "warn" : s.access === "read_write" ? "ok" : ""}">${accLbl}</span></div>
-          <div class="muted-inline">Remote peer: ${esc(r.peerName)} (${esc(r.host)}:${esc(r.port)})</div>
+      const total = Number(s.total || s.size || 0);
+      const used = Number(s.used || 0);
+      const free = Number(s.free || 0);
+      const hasUsage = Boolean(s.has_usage && total > 0);
+      const pct = hasUsage ? Math.min(100, Math.round((used / total) * 1000) / 10) : 0;
+      const isFull = pct >= 85;
+      const slug = s.slug || s.name;
+      const davUrl = `http://${r.host}:${r.port}/dav/${encodeURIComponent(slug)}/`;
+      return `<div class="disk-block">
+        <div class="disk-header">
+          ${s.kind === "drive" ? svgDisk : svgFolder}
+          <div class="disk-title"><strong>${esc(r.peerName)}</strong> — ${esc(s.name)} ${total > 0 ? `&lt;${fmtSize(total)}&gt;` : ""} <span class="tag ${s.access === "full" ? "warn" : s.access === "read_write" ? "ok" : "blue"}">${accLbl}</span></div>
         </div>
-        <div class="inline-row">
-          <button class="win-btn" data-rsd-open="${esc(s.id)}" data-rsd-name="${esc(s.name)}">Browse / Write…</button>
-          <button class="win-btn primary" data-rsd-copy="${esc(s.id)}" data-rsd-name="${esc(s.name)}">Copy to Destination…</button>
+        <div class="disk-row">
+          <div class="partitions-strip">
+            <div class="part-box" data-rsd-card="${esc(s.id)}" data-rsd-slug="${esc(slug)}" title="Click for Details · Double-click to open in Windows Explorer">
+              <div>
+                <div class="part-name">${svgWin}<span>${esc(s.name)}</span></div>
+                <div class="part-type">${esc(s.drive_type || s.kind)} - ${esc(s.file_system || s.kind)} (${esc(accLbl)})</div>
+              </div>
+              <div class="part-bar">${hasUsage ? `<div class="part-fill ${isFull ? "full" : ""}" style="width:${pct}%"></div>` : ""}</div>
+              <div class="part-bot">
+                <span>${hasUsage ? `${fmtSize(used)}<br>${fmtSize(total)} (${fmtSize(free)} free)` : `Remote ${esc(s.kind)} · ${esc(r.host)}:${esc(r.port)}`}</span>
+                <span class="tag blue">${esc(accLbl)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="disk-actions-row">
+          <button class="disk-action-link" data-rsd-explorer="${esc(slug)}">Open in Windows Explorer…</button>
+          <button class="disk-action-link" data-rsd-open="${esc(s.id)}" data-rsd-name="${esc(s.name)}">Browse / Write inside CopyFi…</button>
+          <button class="disk-action-link" data-rsd-copy="${esc(s.id)}" data-rsd-name="${esc(s.name)}">Copy to Local Destination…</button>
+          <button class="disk-action-link" data-rsd-url="${esc(davUrl)}">Copy WebDAV URL</button>
         </div>
       </div>`;
     }).join("");
+
+    const openRemoteExplorer = async (slug) => {
+      try {
+        const res = await api("/api/open/webdav", { host: r.host, port: r.port, slug });
+        if (res.note) toast("info", res.note);
+        else toast("success", `Opened ${res.path} in Windows Explorer`);
+      } catch (e) { toast("error", e.message); }
+    };
+
+    box.querySelectorAll(".part-box[data-rsd-card]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const s = r.shares.find((x) => x.id === el.dataset.rsdCard);
+        if (!s) return;
+        $("detTitle").textContent = `Remote ${s.kind} — ${s.name}`;
+        $("detSub").textContent = `${r.peerName} (${r.host}:${r.port})`;
+        $("detTable").innerHTML = [
+          ["Access:", s.access === "full" ? "Full Access" : s.access === "read_write" ? "Read + Write" : "Read-Only"],
+          ["File System:", s.file_system || s.kind],
+          ["Free Space:", s.has_usage ? fmtSize(s.free) : "—"],
+          ["Used Space:", s.has_usage ? `${fmtSize(s.used)} (${s.used_pct}%)` : "—"],
+          ["Total Size:", s.total ? fmtSize(s.total) : "—"],
+          ["WebDAV Path:", `\\\\${r.host}@${r.port}\\DavWWWRoot\\dav\\${s.slug || s.name}`],
+        ].map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
+      });
+      el.addEventListener("dblclick", () => openRemoteExplorer(el.dataset.rsdSlug));
+    });
+    box.querySelectorAll("button[data-rsd-explorer]").forEach((b) => b.addEventListener("click", () => openRemoteExplorer(b.dataset.rsdExplorer)));
     box.querySelectorAll("button[data-rsd-open]").forEach((b) => b.addEventListener("click", () => {
       setRightTab("explorer");
       openRemoteFolder(b.dataset.rsdOpen, b.dataset.rsdName, "");
     }));
     box.querySelectorAll("button[data-rsd-copy]").forEach((b) => b.addEventListener("click", () => pullWithDestPicker(b.dataset.rsdCopy, b.dataset.rsdName, "")));
+    box.querySelectorAll("button[data-rsd-url]").forEach((b) => b.addEventListener("click", () => copyText(b.dataset.rsdUrl)));
   }
 
   // Right-click Context Menu
@@ -1049,6 +1191,16 @@
     const items = Array.from(state.mf.selected.keys());
     closeModals();
     await runLocalCopy(items);
+  });
+
+  // 2-Mode Switcher events
+  $("modeTransfer").addEventListener("click", () => setAppMode("transfer"));
+  $("modeSharing").addEventListener("click", () => setAppMode("sharing"));
+  $("btnSharedRefresh").addEventListener("click", () => {
+    renderSharedDisksTab();
+    const s = getActiveSession();
+    if (s) loadRemoteShares(s.peer_host, s.peer_port, s.peer_name);
+    toast("info", "Refreshed shared disks");
   });
 
   // Shared Disks tab events

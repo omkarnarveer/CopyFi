@@ -557,6 +557,7 @@ class CopyFiEngine:
 
     def get_public_shares(self) -> List[dict]:
         out = []
+        drives_by_path = {d["path"].lower(): d for d in list_drives()}
         for s in self.config.get("shares", []):
             if not s.get("enabled", True):
                 continue
@@ -566,14 +567,38 @@ class CopyFiEngine:
             acc = str(s.get("access") or ("read_write" if s.get("allow_upload") else "read"))
             if acc not in ("read", "read_write", "full"):
                 acc = "read"
+            import re
+            slug = re.sub(r'[<>:"/\\|?*]', "_", s["name"]).strip() or s["id"]
+            drv = drives_by_path.get(str(s["path"]).lower())
+            if drv:
+                total = int(drv.get("total") or 0)
+                used = int(drv.get("used") or 0)
+                free = int(drv.get("free") or 0)
+                fs = str(drv.get("filesystem") or "")
+                dtype = str(drv.get("type") or "Fixed")
+                used_pct = round((used / total) * 100, 1) if total > 0 else 0.0
+                has_usage = total > 0
+            else:
+                total = p.stat().st_size if p.is_file() else 0
+                used, free, used_pct, has_usage = 0, 0, 0.0, False
+                fs = "File" if p.is_file() else "Folder"
+                dtype = "File" if p.is_file() else "Folder"
             out.append({
                 "id": s["id"],
                 "name": s["name"],
+                "slug": slug,
                 "kind": s.get("kind", "folder"),
                 "access": acc,
                 "allow_upload": acc in ("read_write", "full"),
                 "allow_delete": acc == "full",
-                "size": p.stat().st_size if p.is_file() else 0,
+                "size": total,
+                "total": total,
+                "used": used,
+                "free": free,
+                "used_pct": used_pct,
+                "has_usage": has_usage,
+                "file_system": fs,
+                "drive_type": dtype,
             })
         return out
 
@@ -1524,6 +1549,47 @@ class CopyFiEngine:
 
     def open_path(self, path: str, select_file: bool = False) -> bool:
         return open_in_explorer(path, select_file=select_file)
+
+    def open_webdav_in_explorer(self, host: str, port: int, slug: str = "") -> dict:
+        """
+        Open a remote WebDAV shared disk/folder in Windows File Explorer.
+        Uses \\\\host@port\\DavWWWRoot\\dav\\<slug> when WebClient service is running,
+        otherwise falls back to opening the HTTP WebDAV URL and returns the exact Map Drive path.
+        """
+        import re, subprocess, webbrowser
+        clean_host = host.strip()
+        clean_slug = re.sub(r'[<>:"/\\|?*]', "_", (slug or "").strip()).strip("/")
+        unc = rf"\\{clean_host}@{int(port)}\DavWWWRoot\dav" + (rf"\{clean_slug}" if clean_slug else "")
+        http_url = f"http://{clean_host}:{int(port)}/dav/" + (f"{clean_slug}/" if clean_slug else "")
+        if sys.platform == "win32":
+            # Check if Windows WebClient service is running (needed for Explorer UNC WebDAV)
+            webclient_running = False
+            try:
+                proc = subprocess.run(
+                    ["sc", "query", "WebClient"],
+                    capture_output=True, text=True, timeout=4,
+                    creationflags=0x08000000,
+                )
+                webclient_running = "RUNNING" in (proc.stdout or "").upper()
+            except OSError:
+                pass
+            if webclient_running:
+                try:
+                    subprocess.Popen(["explorer.exe", unc])
+                    return {"ok": True, "mode": "explorer", "path": unc, "http_url": http_url}
+                except OSError:
+                    pass
+            # Fallback: open WebDAV directory in default browser/Explorer HTTP handler
+            webbrowser.open(http_url)
+            return {
+                "ok": True,
+                "mode": "http_fallback",
+                "path": unc,
+                "http_url": http_url,
+                "note": "Opened WebDAV in browser (enable Windows 'WebClient' service to browse directly in File Explorer).",
+            }
+        webbrowser.open(http_url)
+        return {"ok": True, "mode": "browser", "path": http_url, "http_url": http_url}
 
     def bt_send_wizard(self) -> bool:
         return open_windows_bt_send_wizard()

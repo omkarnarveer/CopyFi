@@ -738,3 +738,51 @@ input, select, textarea { user-select: text; }
   gap: 10px;
   flex-wrap: wrap;
 }
+
+/* 2-Mode Switcher Strip (Transfer vs Sharing) */
+.mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 10px;
+  background: #F4F6F8;
+  border-bottom: 1px solid #C8C8C8;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.mode-tabs { display: flex; gap: 6px; }
+.mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 13px;
+  font-size: 12px;
+  font-family: inherit;
+  border: 1px solid #C0C6CC;
+  background: #FFFFFF;
+  color: #333333;
+  cursor: pointer;
+  border-radius: 2px;
+}
+.mode-btn span { font-size: 11px; color: #666666; }
+.mode-btn:hover { background: #EBF4FC; border-color: #66A8E0; }
+.mode-btn.active {
+  background: #0078D7;
+  border-color: #005A9E;
+  color: #FFFFFF;
+}
+.mode-btn.active span { color: #DCEEFF; }
+.mode-btn.sharing-active {
+  background: #0E7A48;
+  border-color: #095C36;
+  color: #FFFFFF;
+}
+.mode-btn.sharing-active span { color: #D7F5E6; }
+.mode-hint { font-size: 11.5px; color: #555555; }
+.sd-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1F1F1F;
+  margin-bottom: 7px;
+}

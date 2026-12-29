@@ -462,6 +462,14 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 ok = self.engine.open_path(str(body.get("path") or ""), select_file=bool(body.get("select", False)))
                 return self._send_json(200, {"ok": ok})
 
+            if path == "/api/open/webdav":
+                res = self.engine.open_webdav_in_explorer(
+                    str(body.get("host") or ""),
+                    int(body.get("port") or 38526),
+                    slug=str(body.get("slug") or ""),
+                )
+                return self._send_json(200, res)
+
             if path == "/api/firewall/allow":
                 res = self.engine.request_firewall_allow()
                 return self._send_json(200, res)
