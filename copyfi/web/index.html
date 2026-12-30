@@ -28,10 +28,28 @@
         <div class="menu-pop hidden" id="menu-view">
           <button data-cmd="tab-disks">Local Disks</button>
           <button data-cmd="tab-shared">Shared Disks</button>
+          <button data-cmd="tab-images">Existing Images</button>
+          <button data-cmd="tab-schedules">Definitions &amp; Schedules</button>
           <button data-cmd="tab-queue">Selected Queue</button>
           <button data-cmd="tab-network">Network Devices</button>
-          <button data-cmd="tab-explorer">Explorer / QR Code</button>
           <button data-cmd="tab-tasks">Task Status</button>
+        </div>
+      </div>
+      <div class="menu-wrap">
+        <button class="menu-btn" data-menu="backup">Backup</button>
+        <div class="menu-pop hidden" id="menu-backup">
+          <button data-cmd="image-disk">Image Disk / Folders…</button>
+          <button data-cmd="clone-dialog">Clone a Disk…</button>
+          <hr />
+          <button data-cmd="tab-images">View Existing Images</button>
+          <button data-cmd="tab-schedules">Definitions &amp; Scheduled Backups</button>
+        </div>
+      </div>
+      <div class="menu-wrap">
+        <button class="menu-btn" data-menu="restore">Restore</button>
+        <div class="menu-pop hidden" id="menu-restore">
+          <button data-cmd="restore-image">Restore from Image (.cfimg)…</button>
+          <button data-cmd="scan-images">Scan Folder for Images…</button>
         </div>
       </div>
       <div class="menu-wrap">
@@ -59,13 +77,17 @@
           <button data-cmd="bt-recv">Windows Bluetooth Receive Wizard</button>
           <hr />
           <button data-cmd="firewall">Allow in Windows Firewall…</button>
+          <button data-cmd="rescue-media">Create Rescue Media (USB / ISO)…</button>
+          <button data-cmd="sys-tools">System Tools (FFU / CD-DVD / SQL)…</button>
+          <button data-cmd="restart-admin">Restart CopyFi as Administrator…</button>
+          <hr />
           <button data-cmd="defaults">Settings / Defaults…</button>
         </div>
       </div>
       <div class="menu-wrap">
         <button class="menu-btn" data-menu="help">Help</button>
         <div class="menu-pop hidden" id="menu-help">
-          <button data-cmd="tab-explorer">Cross-OS File Explorer Guide (WebDAV)</button>
+          <button data-cmd="tab-shared">Cross-OS File Explorer Guide (WebDAV)</button>
           <button data-cmd="about">About CopyFi v1.0</button>
         </div>
       </div>
@@ -89,6 +111,15 @@
         <span>Receive</span>
       </button>
       <div class="tb-sep"></div>
+      <button class="tb-btn" data-cmd="image-disk" id="tbImage" title="Create compressed/encrypted .cfimg disk, partition, or folder backup image">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><circle cx="8" cy="15" r="1.5"/></svg>
+        <span>Image</span>
+      </button>
+      <button class="tb-btn" data-cmd="restore-image" id="tbRestore" title="Restore files & drives from a CopyFi .cfimg image">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+        <span>Restore</span>
+      </button>
+      <div class="tb-sep"></div>
       <button class="tb-btn" data-cmd="refresh-all" title="Refresh local disks, partitions, and network peers">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
         <span>Refresh</span>
@@ -96,6 +127,10 @@
       <button class="tb-btn" data-cmd="defaults" title="Configure default settings and security">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Defaults</span>
+      </button>
+      <button class="tb-btn" data-cmd="rescue-media" id="tbRescue" title="Create Bootable Windows Recovery USB or ISO (WinRE + CopyFi)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><line x1="12" y1="3" x2="12" y2="8.5"/><line x1="12" y1="15.5" x2="12" y2="21"/><line x1="3" y1="12" x2="8.5" y2="12"/><line x1="15.5" y1="12" x2="21" y2="12"/></svg>
+        <span>Rescue</span>
       </button>
       <button class="tb-btn" data-cmd="firewall" title="Allow CopyFi in Windows Firewall">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -119,6 +154,12 @@
           <button class="win-btn" data-cmd="receive">Receive…</button>
           <button class="win-btn" id="btnStripDisconnect">Disconnect</button>
         </div>
+        <div class="conn-paired-acts hidden" id="connWebActs">
+          <button class="win-btn primary" data-cmd="share">Share…</button>
+          <button class="win-btn" data-cmd="tab-tasks">Tasks</button>
+          <button class="win-btn" data-cmd="tab-explorer">QR</button>
+          <button class="win-btn" data-cmd="pair">Pair PC…</button>
+        </div>
       </div>
     </div>
 
@@ -128,6 +169,15 @@
       <div class="inline-row">
         <button class="win-btn" data-cmd="tab-tasks">View Task Status</button>
         <button class="win-btn primary" data-cmd="resume-all">Resume All</button>
+      </div>
+    </div>
+
+    <!-- One-Tap Phone Approval Bar (only shown when require_web_approval is on & a new phone asks to connect) -->
+    <div class="recovery-bar hidden" id="webApprovalBar">
+      <span id="webApprovalText">A phone wants to connect to CopyFi Web Drop.</span>
+      <div class="inline-row">
+        <button class="win-btn primary" id="btnWebApprove">Approve &amp; Remember</button>
+        <button class="win-btn danger" id="btnWebDecline">Decline</button>
       </div>
     </div>
 
@@ -172,6 +222,22 @@
           </div>
 
           <div class="task-group">
+            <div class="tg-title">▾ Backup &amp; Cloning</div>
+            <button class="task-link" data-cmd="clone-dialog">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="9" height="16" rx="1.5"/><rect x="13" y="4" width="9" height="16" rx="1.5"/></svg>
+              <span>Clone a disk…</span>
+            </button>
+            <button class="task-link" data-cmd="image-disk">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              <span>Create disk / folder image…</span>
+            </button>
+            <button class="task-link" data-cmd="restore-image">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+              <span>Restore from image…</span>
+            </button>
+          </div>
+
+          <div class="task-group">
             <div class="tg-title">▾ Selection Tasks</div>
             <button class="task-link" data-cmd="add-files">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
@@ -211,9 +277,19 @@
 
         <!-- Left Tab 3: Logs -->
         <div class="pane-body" id="ltab-logs">
-          <div class="inline-row" style="justify-content:space-between;margin-bottom:8px;">
+          <div class="inline-row" style="justify-content:space-between;margin-bottom:6px;">
             <strong>Activity Log</strong>
             <button class="win-btn" id="btnClearLogs">Clear</button>
+          </div>
+          <div class="inline-row" style="margin-bottom:6px;">
+            <select id="logLevelFilter" class="win-input" style="width:86px;padding:2px 4px;font-size:11px;">
+              <option value="all">All</option>
+              <option value="info">Info</option>
+              <option value="ok">OK</option>
+              <option value="success">Success</option>
+              <option value="error">Errors</option>
+            </select>
+            <input type="text" id="logSearchInput" class="win-input" placeholder="Filter logs…" style="flex:1;padding:2px 6px;font-size:11px;" />
           </div>
           <div id="logsList" class="logs-box"></div>
         </div>
@@ -224,9 +300,10 @@
         <div class="pane-tabs main-tabs">
           <button class="rtab active" data-rtab="disks">Local Disks</button>
           <button class="rtab" data-rtab="shared">Shared Disks <span class="mini-count" id="sharedTabCount">0</span></button>
+          <button class="rtab" data-rtab="images">Existing Images <span class="mini-count" id="imagesTabCount">0</span></button>
+          <button class="rtab" data-rtab="schedules">Definitions &amp; Schedules</button>
           <button class="rtab" data-rtab="queue">Selected Queue (<span id="queueTabCount">0</span>)</button>
           <button class="rtab" data-rtab="network">Network Peers</button>
-          <button class="rtab" data-rtab="explorer">Explorer / QR</button>
           <button class="rtab" data-rtab="tasks">Task Status <span class="tab-badge hidden" id="tasksTabBadge">0</span></button>
         </div>
 
@@ -238,15 +315,14 @@
               Refresh
             </button>
             <span class="muted-inline">Click for Details · Double-click to open Explorer · <strong>Right-click</strong> a disk/partition to Share, Copy Entire Drive, or Select Folders</span>
-            <div class="inline-row" style="margin-left:auto;">
-              <button class="win-btn" data-cmd="add-files">+ Files</button>
-              <button class="win-btn" data-cmd="add-folder">+ Folders</button>
-              <button class="win-btn" data-cmd="copy-local">Copy to Dest…</button>
-              <button class="win-btn primary" data-cmd="share">Share Checked (<span id="checkedCount">0</span>)</button>
-            </div>
           </div>
           <div id="disksContainer" class="disks-container">
             <div class="simple-empty">Loading local disks and partitions…</div>
+          </div>
+
+          <!-- Dynamic Rotating Phone / Web Drop QR (bottom-right corner of Local Disks) -->
+          <div class="local-qr-card" id="localQrWidget">
+            <div class="lqr-box" id="qrFrame" title="Scan to connect (click to refresh)">Loading QR…</div>
           </div>
         </section>
 
@@ -277,6 +353,96 @@
           <div id="remoteSharedDisksBox" class="disks-container">
             <div class="simple-empty">Connect/pair with a device or choose one above to access its shared disks in Windows Explorer.</div>
           </div>
+
+          <div class="exp-grid" style="margin-top:20px;">
+            <div class="panel-box">
+              <h3>Open Shared Drives in Any OS File Explorer (WebDAV)</h3>
+              <div class="copy-grid">
+                <span class="muted-inline">Windows Explorer:</span>
+                <div class="copy-line"><code id="davWinUrl">—</code><button class="win-btn" data-copy-el="davWinUrl">Copy</button></div>
+                <span class="muted-inline">macOS Finder (Cmd+K):</span>
+                <div class="copy-line"><code id="davMacUrl">—</code><button class="win-btn" data-copy-el="davMacUrl">Copy</button></div>
+                <span class="muted-inline">Linux Files (Nautilus):</span>
+                <div class="copy-line"><code id="davLinuxUrl">—</code><button class="win-btn" data-copy-el="davLinuxUrl">Copy</button></div>
+              </div>
+              <div class="inline-row" style="margin-top:12px;">
+                <select id="allDrivesAccessSel" class="win-input" title="Default access level for Share All Drives">
+                  <option value="read">Read-Only</option>
+                  <option value="read_write">Read + Write</option>
+                  <option value="full">Full Access (incl. Delete)</option>
+                </select>
+                <button class="win-btn" id="btnShareAllAccess">Share All Drives</button>
+                <button class="win-btn" id="btnAddShareFolder">+ Share Folder…</button>
+              </div>
+              <div id="activeSharesBox" style="margin-top:10px;"></div>
+            </div>
+
+            <div class="panel-box">
+              <h3>Remote PC Shared Folders &amp; Drives</h3>
+              <div class="inline-row" style="margin-bottom:10px;">
+                <select id="remotePeerSelect" class="win-input" style="flex:1;"><option value="">Choose paired / online device…</option></select>
+                <button class="win-btn primary" id="btnBrowseRemote">Browse</button>
+              </div>
+              <div id="remoteBrowserBox" class="remote-box">
+                <div class="muted-inline">Select a paired device and click <strong>Browse</strong> to view its shared drives and copy them to your chosen destination path.</div>
+              </div>
+
+              <h3 style="margin-top:18px;">Text / Clipboard Inbox</h3>
+              <div class="inline-row" style="margin-bottom:8px;">
+                <input type="text" id="inlineClipSend" class="win-input" placeholder="Send text or link to connected phone(s)…" style="flex:1;" />
+                <button class="win-btn primary" id="btnInlineClipSend">Send</button>
+              </div>
+              <div id="clipBox" class="clip-box"><div class="muted-inline">No text received yet.</div></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 1C: Existing Disk Images (.cfimg) -->
+        <section class="rtab-body" id="rtab-images">
+          <div class="section-bar">
+            <div>
+              <strong>Existing Backup Images (.cfimg)</strong>
+              <div class="muted-inline">Verify SHA-256 / AES-256-GCM integrity, browse destination folder, or restore files &amp; partitions.</div>
+            </div>
+            <div class="inline-row">
+              <button class="win-btn" data-cmd="scan-images">Scan Folder…</button>
+              <button class="win-btn" data-cmd="restore-image">Browse &amp; Restore…</button>
+              <button class="win-btn primary" data-cmd="image-disk">+ Create Image…</button>
+            </div>
+          </div>
+          <div id="imagesListBox" class="disks-container">
+            <div class="simple-empty">No backup images registered yet. Click <strong>+ Create Image…</strong> or <strong>Scan Folder…</strong>.</div>
+          </div>
+        </section>
+
+        <!-- TAB 1D: Backup Definitions, Schedules & Scripts -->
+        <section class="rtab-body" id="rtab-schedules">
+          <div class="section-bar">
+            <div>
+              <strong>Backup Definitions</strong>
+              <div class="muted-inline">Saved reusable imaging jobs. Run immediately, schedule automatically, or export as a PowerShell script.</div>
+            </div>
+            <div class="inline-row">
+              <button class="win-btn primary" data-cmd="image-disk">+ New Image Definition…</button>
+            </div>
+          </div>
+          <div id="definitionsListBox" class="disks-container" style="margin-bottom:18px;">
+            <div class="simple-empty">No saved backup definitions yet. Inside <strong>Create Image…</strong> click <strong>Save Definition</strong>.</div>
+          </div>
+
+          <div class="section-bar">
+            <div>
+              <strong>Scheduled Backups (Portable In-App Scheduler)</strong>
+              <div class="muted-inline">Runs automatically while CopyFi is running (including minimized in the System Tray).</div>
+            </div>
+            <div class="inline-row">
+              <button class="win-btn primary" id="btnAddSchedule">+ Add Schedule…</button>
+            </div>
+          </div>
+          <table class="classic-table">
+            <thead><tr><th>Definition</th><th>Frequency</th><th>Time</th><th>Last Run</th><th>Enabled</th><th>Action</th></tr></thead>
+            <tbody id="schedulesTbody"></tbody>
+          </table>
         </section>
 
         <!-- TAB 2: Selected Queue (Final Review grouped by source drive!) -->
@@ -312,6 +478,20 @@
           </table>
 
           <div class="section-bar" style="margin-top:22px;">
+            <div><strong>All Devices on Same Wi-Fi / LAN Network</strong> <span class="muted-inline" id="allLanCountNote"></span></div>
+            <div class="inline-row">
+              <button class="win-btn" id="btnNetDiag">Check Connectivity</button>
+              <button class="win-btn" data-cmd="tab-explorer">Phone / Web Drop QR</button>
+              <button class="win-btn" data-cmd="scan-lan">Refresh Wi-Fi Scan</button>
+            </div>
+          </div>
+          <div id="netDiagBox" class="space-summary hidden" style="margin-bottom:8px;"></div>
+          <table class="classic-table">
+            <thead><tr><th>Device / Type</th><th>IP Address</th><th>MAC</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody id="allLanTbody"></tbody>
+          </table>
+
+          <div class="section-bar" style="margin-top:22px;">
             <div><strong>Bluetooth Devices</strong> <span class="muted-inline" id="btStateNote"></span></div>
             <div class="inline-row">
               <button class="win-btn" data-cmd="bt-send">Windows Send Wizard</button>
@@ -323,56 +503,6 @@
             <thead><tr><th>Device Name</th><th>Address</th><th>Type / Status</th><th>Action</th></tr></thead>
             <tbody id="btDevicesTbody"></tbody>
           </table>
-        </section>
-
-        <!-- TAB 4: Cross-OS Explorer (WebDAV), Active Shares, QR & Clipboard -->
-        <section class="rtab-body" id="rtab-explorer">
-          <div class="exp-grid">
-            <div class="panel-box">
-              <h3>Web Drop (Phones / Tablets / Any Browser)</h3>
-              <div class="qr-wrap">
-                <div class="qr-box" id="qrFrame">Loading QR…</div>
-                <div class="qr-side">
-                  <div class="copy-line"><code id="qrUrlText">—</code><button class="win-btn" data-copy-el="qrUrlText">Copy</button></div>
-                  <label class="chk-line"><input type="checkbox" id="chkQrIncludePin" /> Embed PIN in QR code</label>
-                  <p class="muted-inline">Connect your phone/tablet to the same Wi-Fi and scan this QR code. No app installation required.</p>
-                </div>
-              </div>
-              <h3 style="margin-top:16px;">Open Shared Drives in Any OS File Explorer (WebDAV)</h3>
-              <div class="copy-grid">
-                <span class="muted-inline">Windows Explorer:</span>
-                <div class="copy-line"><code id="davWinUrl">—</code><button class="win-btn" data-copy-el="davWinUrl">Copy</button></div>
-                <span class="muted-inline">macOS Finder (Cmd+K):</span>
-                <div class="copy-line"><code id="davMacUrl">—</code><button class="win-btn" data-copy-el="davMacUrl">Copy</button></div>
-                <span class="muted-inline">Linux Files (Nautilus):</span>
-                <div class="copy-line"><code id="davLinuxUrl">—</code><button class="win-btn" data-copy-el="davLinuxUrl">Copy</button></div>
-              </div>
-              <div class="inline-row" style="margin-top:12px;">
-                <select id="allDrivesAccessSel" class="win-input" title="Default access level for Share All Drives">
-                  <option value="read">Read-Only</option>
-                  <option value="read_write">Read + Write</option>
-                  <option value="full">Full Access (incl. Delete)</option>
-                </select>
-                <button class="win-btn" id="btnShareAllAccess">Share All Drives</button>
-                <button class="win-btn" id="btnAddShareFolder">+ Share Folder…</button>
-              </div>
-              <div id="activeSharesBox" style="margin-top:10px;"></div>
-            </div>
-
-            <div class="panel-box">
-              <h3>Remote PC Shared Folders &amp; Drives</h3>
-              <div class="inline-row" style="margin-bottom:10px;">
-                <select id="remotePeerSelect" class="win-input" style="flex:1;"><option value="">Choose paired / online device…</option></select>
-                <button class="win-btn primary" id="btnBrowseRemote">Browse</button>
-              </div>
-              <div id="remoteBrowserBox" class="remote-box">
-                <div class="muted-inline">Select a paired device and click <strong>Browse</strong> to view its shared drives and copy them to your chosen destination path.</div>
-              </div>
-
-              <h3 style="margin-top:18px;">Received Text / Clipboard Inbox</h3>
-              <div id="clipBox" class="clip-box"><div class="muted-inline">No text received yet.</div></div>
-            </div>
-          </div>
         </section>
 
         <!-- TAB 5: Task Status (Active + Paused/Interrupted + History) -->
@@ -409,6 +539,8 @@
       <span id="sbBt">Bluetooth: Checking…</span>
       <span class="sb-sep">|</span>
       <span id="sbData">Portable Data: —</span>
+      <span class="sb-sep">|</span>
+      <span id="sbAdmin">Mode: Standard</span>
       <span class="sb-right" id="sbStatus">Ready</span>
     </footer>
   </div>
@@ -416,18 +548,20 @@
   <!-- MODALS -->
   <div class="modal-bg hidden" id="modalBg">
     <!-- Step 1: Select Device to Pair & Connect -->
-    <div class="win-modal hidden" id="modalPairSelect">
+    <div class="win-modal wide hidden" id="modalPairSelect">
       <div class="wm-head">Step 1: Pair &amp; Connect with a Device</div>
       <div class="wm-body">
-        <p class="muted-inline">Choose a nearby Wi-Fi/LAN or Bluetooth device to perform a secure DH-2048 handshake before sharing or receiving.</p>
+        <p class="muted-inline">All devices discovered on the same Wi-Fi/LAN network are listed below. CopyFi PCs pair via secure DH-2048; phones/tablets can connect via Web Drop QR without installing an app.</p>
         <div class="inline-row" style="margin-bottom:8px;">
           <input type="text" class="win-input" id="pairManualIp" placeholder="Or enter IP address (e.g. 192.168.1.25:38526)" style="flex:1;" />
           <button class="win-btn" id="btnPairConnectIp">Connect IP</button>
-          <button class="win-btn" data-cmd="scan-lan">Scan</button>
+          <button class="win-btn primary" id="btnPairScanNow" data-cmd="scan-lan">Scan Wi-Fi</button>
         </div>
+        <div id="pairScanStatus" class="pair-scan-status">Scanning Wi-Fi / LAN…</div>
         <div id="pairDeviceList" class="pair-list"></div>
       </div>
       <div class="wm-foot">
+        <button class="win-btn" data-cmd="tab-explorer" data-close-modal>Open Phone QR</button>
         <button class="win-btn" data-close-modal>Cancel</button>
       </div>
     </div>
@@ -478,16 +612,15 @@
         <div id="offerMsg" class="offer-note hidden"></div>
 
         <div class="field-blk" style="background:#F5F7FA;border:1px solid #D0D7DE;padding:8px;">
-          <label><strong>Apply Default Destination to All Items:</strong></label>
+          <label><strong>Destination Folder:</strong></label>
           <div class="inline-row">
             <input type="text" class="win-input" id="offerDestDir" style="flex:1;" />
             <button class="win-btn" id="btnOfferBrowse">Browse…</button>
-            <button class="win-btn" id="btnOfferApplyAll">Apply to All</button>
           </div>
           <div class="quick-drives" id="offerQuickDrives"></div>
         </div>
 
-        <div style="margin-top:8px;"><strong>Incoming Hierarchy &amp; Per-Drive / Per-Folder Destinations:</strong></div>
+        <div style="margin-top:8px;"><strong>Incoming Files &amp; Folders:</strong></div>
         <div id="offerGroupsBox" class="offer-groups"></div>
 
         <div id="offerSpaceSummary" class="space-summary"></div>
@@ -538,56 +671,218 @@
       </div>
     </div>
 
-    <!-- Settings / Defaults Modal -->
-    <div class="win-modal wide hidden" id="modalSettings">
-      <div class="wm-head">CopyFi Defaults &amp; Settings</div>
-      <div class="wm-body settings-two">
-        <div class="field-blk">
-          <label>Device Name</label>
-          <input type="text" class="win-input" id="setDeviceName" />
+    <!-- Settings / Defaults Modal (Macrium-style Tabbed Reflect Defaults) -->
+    <div class="win-modal xwide hidden" id="modalSettings">
+      <div class="wm-head">CopyFi Defaults and Settings</div>
+      <div class="wm-body" style="padding:0;">
+        <div class="def-tabs" id="defTabs">
+          <button type="button" class="def-tab active" data-deftab="general">General &amp; Network</button>
+          <button type="button" class="def-tab" data-deftab="security">Security &amp; PIN</button>
+          <button type="button" class="def-tab" data-deftab="backup">Backup Defaults</button>
+          <button type="button" class="def-tab" data-deftab="clone">Clone Defaults</button>
+          <button type="button" class="def-tab" data-deftab="shutdown">Shutdown</button>
+          <button type="button" class="def-tab" data-deftab="email">Email Alerts</button>
         </div>
-        <div class="field-blk">
-          <label>Default Receive Folder</label>
-          <div class="inline-row">
-            <input type="text" class="win-input" id="setReceiveDir" style="flex:1;" />
-            <button class="win-btn" id="btnBrowseRecvDir">Browse…</button>
+        <div class="def-panel active" id="defpanel-general">
+          <div class="settings-two">
+            <div class="field-blk">
+              <label>Device Name</label>
+              <input type="text" class="win-input" id="setDeviceName" />
+            </div>
+            <div class="field-blk">
+              <label>Default Receive Folder</label>
+              <div class="inline-row">
+                <input type="text" class="win-input" id="setReceiveDir" style="flex:1;" />
+                <button type="button" class="win-btn" id="btnBrowseRecvDir">Browse…</button>
+              </div>
+            </div>
+            <div class="field-blk">
+              <label>Network Interface</label>
+              <select class="win-input" id="setBindInterface"></select>
+            </div>
+            <div class="field-blk">
+              <label>Share / WebDAV Port (TCP)</label>
+              <input type="number" class="win-input" id="setSharePort" min="1024" max="65535" />
+            </div>
+            <div class="field-blk">
+              <label>File Conflict Policy</label>
+              <select class="win-input" id="setConflictPolicy">
+                <option value="merge">Merge folders — No duplicates (Skip identical, Recommended)</option>
+                <option value="resume">Resume partial / skip identical (Power-loss safe)</option>
+                <option value="rename">Rename (keep both)</option>
+                <option value="overwrite">Overwrite existing</option>
+                <option value="skip">Skip existing</option>
+              </select>
+            </div>
+            <div class="field-blk">
+              <label>Parallel Copy Streams (LAN)</label>
+              <input type="number" class="win-input" id="setParallel" min="1" max="12" />
+            </div>
+            <label class="chk-line"><input type="checkbox" id="setRunInBg" checked /> Run in background (minimize to System Tray when closing window)</label>
+            <label class="chk-line"><input type="checkbox" id="setDesktopNotify" checked /> Show popup notification when transfers finish or requests arrive</label>
+            <label class="chk-line"><input type="checkbox" id="setRequireDestConfirm" checked /> Always ask receiver to choose destination path before receiving</label>
+            <label class="chk-line"><input type="checkbox" id="setBtEnabled" checked /> Enable Bluetooth RFCOMM listener</label>
           </div>
         </div>
-        <div class="field-blk">
-          <label>Network Interface</label>
-          <select class="win-input" id="setBindInterface"></select>
+        <div class="def-panel" id="defpanel-security">
+          <div class="settings-two">
+            <label class="chk-line"><input type="checkbox" id="setEncrypt" checked /> Encrypt CopyFi ↔ CopyFi transfers (AES-256-GCM)</label>
+            <label class="chk-line"><input type="checkbox" id="setRequireHandshake" checked /> Require verified handshake session tokens</label>
+            <label class="chk-line"><input type="checkbox" id="setVerifyChecksum" checked /> Verify SHA-256 checksum on completion</label>
+            <label class="chk-line"><input type="checkbox" id="setRequirePin" /> Require PIN for Web Drop / WebDAV / unpaired access</label>
+            <div class="field-blk">
+              <label>Access PIN</label>
+              <div class="inline-row">
+                <input type="text" class="win-input" id="setPinCode" style="flex:1;" />
+                <button type="button" class="win-btn" id="btnGenPin">Random</button>
+              </div>
+            </div>
+          </div>
+          <hr style="margin:14px 0;border:none;border-top:1px solid #D8D8D8;" />
+          <div class="opt-heading" style="font-size:13px;">Web Drop &amp; Dynamic QR Code Options</div>
+          <div class="settings-two">
+            <label class="chk-line"><input type="checkbox" id="setQrDynamic" /> Enable Dynamic Rotating QR Code (auto-refreshes like WhatsApp Web)</label>
+            <label class="chk-line"><input type="checkbox" id="setQrEmbedPin" /> Embed PIN in QR code URL (when PIN is required)</label>
+            <label class="chk-line"><input type="checkbox" id="setWebApproval" /> Require one-tap PC approval for new phones</label>
+            <label class="chk-line"><input type="checkbox" id="setMdnsEnabled" checked /> Advertise local hostname (<code>copyfi.local</code> / mDNS)</label>
+            <label class="chk-line"><input type="checkbox" id="setHttpsEnabled" /> Enable local HTTPS (requires <code>cert.pem/key.pem</code> or OpenSSL)</label>
+            <div class="field-blk">
+              <label>Friendly Local Hostname URL (mDNS)</label>
+              <div class="copy-line"><code id="mdnsUrlText">—</code><button type="button" class="win-btn" data-copy-el="mdnsUrlText">Copy</button></div>
+            </div>
+            <div class="field-blk">
+              <label>QR Refresh Interval (seconds, 10–120)</label>
+              <input type="number" class="win-input" id="setQrRotateSec" min="10" max="120" value="30" style="max-width:120px;" />
+            </div>
+            <div class="field-blk">
+              <label>Current Web Drop URL</label>
+              <div class="copy-line"><code id="qrUrlText">—</code><button type="button" class="win-btn" data-copy-el="qrUrlText">Copy</button></div>
+            </div>
+          </div>
         </div>
-        <div class="field-blk">
-          <label>Share / WebDAV Port (TCP)</label>
-          <input type="number" class="win-input" id="setSharePort" min="1024" max="65535" />
+        <div class="def-panel" id="defpanel-backup">
+          <div class="settings-two">
+            <div class="field-blk">
+              <label>Default Compression Level</label>
+              <select class="win-input" id="setBkComp">
+                <option value="none">None (Fastest)</option>
+                <option value="fast">Fast</option>
+                <option value="medium">Medium (Recommended)</option>
+                <option value="high">High (Smallest file)</option>
+              </select>
+            </div>
+            <div class="field-blk">
+              <label>Copy Mode</label>
+              <select class="win-input" id="setBkCopyMode">
+                <option value="intelligent">Intelligent copy (Skip Recycle Bin &amp; pagefile)</option>
+                <option value="exact">Exact file copy (Include all readable files)</option>
+              </select>
+            </div>
+            <div class="field-blk">
+              <label>Split File Size (MB, 0 = Automatic single file)</label>
+              <input type="number" class="win-input" id="setBkSplitMb" min="0" max="65536" />
+            </div>
+            <div class="field-blk">
+              <label>Backup Set File Name Prefix</label>
+              <input type="text" class="win-input" id="setBkPrefix" placeholder="{HOST}-{DATE}-{IMAGEID}" />
+            </div>
+            <div class="field-blk">
+              <label>Retention: Keep Newest Backups (0 = Keep All)</label>
+              <input type="number" class="win-input" id="setBkKeepN" min="0" max="500" />
+            </div>
+            <div class="field-blk">
+              <label>Auto-Purge Oldest if Free Space Below (GB, 0 = Off)</label>
+              <input type="number" class="win-input" id="setBkPurgeGb" min="0" max="5000" />
+            </div>
+            <div class="field-blk">
+              <label>Rate Limit (Mb/s, 1–20000)</label>
+              <input type="number" class="win-input" id="setBkRateMbps" min="1" max="20000" />
+            </div>
+            <div class="field-blk">
+              <label>Default Comment</label>
+              <input type="text" class="win-input" id="setBkComments" />
+            </div>
+            <label class="chk-line"><input type="checkbox" id="setBkRateEn" /> Enable imaging rate limiting</label>
+            <label class="chk-line"><input type="checkbox" id="setBkAutoVerify" checked /> Auto-verify image SHA-256 integrity after creation</label>
+            <label class="chk-line"><input type="checkbox" id="setBkVerifyFs" /> Verify source NTFS file system (chkdsk /scan) before imaging</label>
+          </div>
         </div>
-        <div class="field-blk">
-          <label>File Conflict Policy</label>
-          <select class="win-input" id="setConflictPolicy">
-            <option value="merge">Merge folders — No duplicates (Skip identical, Recommended)</option>
-            <option value="resume">Resume partial / skip identical (Power-loss safe)</option>
-            <option value="rename">Rename (keep both)</option>
-            <option value="overwrite">Overwrite existing</option>
-            <option value="skip">Skip existing</option>
-          </select>
+        <div class="def-panel" id="defpanel-clone">
+          <div class="opt-heading">Default Clone Options</div>
+          <p class="muted-inline">Note: Intelligent Copy is always used when the target partition is smaller than the source partition.</p>
+          <label class="chk-line" style="font-weight:600;"><input type="radio" name="defCloneMode" value="intelligent" checked /> Perform an Intelligent Copy (skips unused space &amp; Recycle Bin)</label>
+          <div class="opt-indent">
+            <label class="chk-line"><input type="checkbox" id="setClVerifyFs" /> Verify File System (read-only <code>chkdsk /scan</code> prior to cloning)</label>
+            <label class="chk-line"><input type="checkbox" id="setClRapidDelta" /> Rapid delta clone (incremental <code>/MIR</code> when destination layout matches)</label>
+            <label class="chk-line"><input type="checkbox" id="setClSsdTrim" checked /> Enable SSD TRIM (<code>Optimize-Volume -ReTrim</code> on SSD targets)</label>
+          </div>
+          <label class="chk-line" style="font-weight:600;margin-top:10px;"><input type="radio" name="defCloneMode" value="forensic" /> Perform a Full / Forensic-Style Copy (includes Recycle Bin; filesystem-level on live Windows)</label>
         </div>
-        <div class="field-blk">
-          <label>Parallel Copy Streams (LAN)</label>
-          <input type="number" class="win-input" id="setParallel" min="1" max="12" />
+        <div class="def-panel" id="defpanel-shutdown">
+          <div class="opt-heading">Default Shutdown After Completion</div>
+          <p class="muted-inline">Optional power-saving action executed after a backup or clone task succeeds (30-second countdown, cancelable with <code>shutdown /a</code>).</p>
+          <div class="settings-two">
+            <div class="field-blk">
+              <label class="chk-line"><input type="checkbox" id="setBkPowerEn" /> After Backup Image completes</label>
+              <select class="win-input" id="setBkPowerAct">
+                <option value="shutdown">Shutdown</option>
+                <option value="restart">Restart</option>
+                <option value="sleep">Sleep</option>
+                <option value="hibernate">Hibernate</option>
+              </select>
+            </div>
+            <div class="field-blk">
+              <label class="chk-line"><input type="checkbox" id="setClPowerEn" /> After Disk Clone completes</label>
+              <select class="win-input" id="setClPowerAct">
+                <option value="shutdown">Shutdown</option>
+                <option value="restart">Restart</option>
+                <option value="sleep">Sleep</option>
+                <option value="hibernate">Hibernate</option>
+              </select>
+            </div>
+          </div>
         </div>
-        <label class="chk-line"><input type="checkbox" id="setRunInBg" checked /> Run in background (minimize to System Tray when closing window)</label>
-        <label class="chk-line"><input type="checkbox" id="setDesktopNotify" checked /> Show popup notification when transfers finish or requests arrive</label>
-        <label class="chk-line"><input type="checkbox" id="setRequireDestConfirm" checked /> Always ask receiver to choose destination path before receiving</label>
-        <label class="chk-line"><input type="checkbox" id="setEncrypt" checked /> Encrypt CopyFi ↔ CopyFi transfers (AES-256-GCM)</label>
-        <label class="chk-line"><input type="checkbox" id="setRequireHandshake" checked /> Require verified handshake session tokens</label>
-        <label class="chk-line"><input type="checkbox" id="setVerifyChecksum" checked /> Verify SHA-256 checksum on completion</label>
-        <label class="chk-line"><input type="checkbox" id="setBtEnabled" checked /> Enable Bluetooth RFCOMM listener</label>
-        <label class="chk-line"><input type="checkbox" id="setRequirePin" /> Require PIN for Web Drop / WebDAV / unpaired access</label>
-        <div class="field-blk">
-          <label>Access PIN</label>
-          <div class="inline-row">
-            <input type="text" class="win-input" id="setPinCode" style="flex:1;" />
-            <button class="win-btn" id="btnGenPin">Random</button>
+        <div class="def-panel" id="defpanel-email">
+          <div class="opt-heading">Email Notifications (SMTP · DPAPI-Encrypted Password)</div>
+          <label class="chk-line" style="margin-bottom:8px;"><input type="checkbox" id="setEmEnabled" /> Send email alerts when backup, clone, restore, or FFU tasks finish</label>
+          <div class="settings-two">
+            <div class="field-blk">
+              <label>SMTP Server Host</label>
+              <input type="text" class="win-input" id="setEmHost" placeholder="smtp.gmail.com" />
+            </div>
+            <div class="field-blk">
+              <label>SMTP Port &amp; Security</label>
+              <div class="inline-row">
+                <input type="number" class="win-input" id="setEmPort" min="1" max="65535" value="587" style="width:90px;" />
+                <select class="win-input" id="setEmSec" style="flex:1;">
+                  <option value="starttls">STARTTLS (Recommended)</option>
+                  <option value="ssl">SSL / TLS (Port 465)</option>
+                  <option value="none">Plain (Unencrypted)</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-blk">
+              <label>Username</label>
+              <input type="text" class="win-input" id="setEmUser" placeholder="you@example.com" />
+            </div>
+            <div class="field-blk">
+              <label>Password / App Password <span class="muted-inline" id="setEmPwHint"></span></label>
+              <input type="password" class="win-input" id="setEmPass" autocomplete="new-password" placeholder="Leave blank to keep saved password" />
+            </div>
+            <div class="field-blk">
+              <label>From Address</label>
+              <input type="email" class="win-input" id="setEmFrom" placeholder="you@example.com" />
+            </div>
+            <div class="field-blk">
+              <label>To Address(es) (comma-separated)</label>
+              <input type="text" class="win-input" id="setEmTo" placeholder="admin@example.com" />
+            </div>
+            <label class="chk-line"><input type="checkbox" id="setEmOnOk" checked /> Send on Success</label>
+            <label class="chk-line"><input type="checkbox" id="setEmOnFail" checked /> Send on Failure</label>
+          </div>
+          <div class="inline-row" style="margin-top:8px;">
+            <button type="button" class="win-btn" id="btnEmTest">Send Test Email</button>
+            <span class="muted-inline" id="emTestResult"></span>
           </div>
         </div>
       </div>
@@ -622,30 +917,499 @@
           <input type="text" class="win-input" id="mfPathInput" style="flex:1;" readonly />
           <button class="win-btn" id="mfBtnOpenExplorer">Open in Explorer</button>
         </div>
-        <div class="mf-drives" id="mfDrivesBar"></div>
+        <div class="mf-drives" id="mfSelectAllBar">
+          <label class="chk-line" style="font-weight:600;">
+            <input type="checkbox" id="mfChkSelectAll" /> Select All
+          </label>
+        </div>
         <div class="mf-list" id="mfEntriesList"></div>
-        <div class="mf-selected">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <strong>Selected (<span id="mfSelCount">0</span>)</strong>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Cancel</button>
+        <button class="win-btn primary" id="mfBtnAddQueue">Add Selected to Queue</button>
+      </div>
+    </div>
+
+    <!-- Disk Clone Wizard Modal (Macrium-Reflect-style Drag & Drop + Smart Sizing) -->
+    <div class="win-modal xwide hidden" id="modalClone">
+      <div class="wm-head">Clone Disk — Drag partitions to the destination disk or click 'Copy Partitions'</div>
+      <div class="wm-body">
+        <div class="clone-top-grid">
+          <div class="field-blk" style="margin:0;">
+            <label><strong>Source Disk</strong></label>
             <div class="inline-row">
-              <label class="chk-line" style="font-size:11px;">Share access:
-                <select id="mfShareAccess" class="win-input" style="padding:1px 4px;font-size:11px;">
-                  <option value="read">Read-Only</option>
-                  <option value="read_write">Read + Write</option>
-                  <option value="full">Full Access</option>
-                </select>
-              </label>
-              <button class="win-btn" id="mfBtnClearSel">Clear</button>
+              <select class="win-input" id="cloneSrcSelect" style="flex:1;"></select>
+              <button type="button" class="link-btn" id="btnClonePickSrc">Select a different source disk…</button>
             </div>
           </div>
-          <div id="mfSelChips" class="mf-chips"></div>
+          <div class="field-blk" style="margin:0;">
+            <label><strong>Destination Disk</strong></label>
+            <div class="inline-row">
+              <select class="win-input" id="cloneDstSelect" style="flex:1;"></select>
+              <button type="button" class="link-btn" id="btnClonePickDst">Select a disk to clone to…</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Source Strip (draggable partitions + drag whole disk) -->
+        <div class="clone-disk-card">
+          <div class="clone-card-head">
+            <span id="cloneSrcTitle"><strong>Source Disk</strong></span>
+            <div class="inline-row">
+              <span class="clone-drag-disk" id="cloneDragAllDisk" draggable="true" title="Drag onto the Destination strip below to clone all partitions">⋮⋮ Drag Entire Disk</span>
+              <button type="button" class="win-btn" id="btnCloneCopyAll">Copy All Partitions ↓</button>
+            </div>
+          </div>
+          <div class="clone-strip" id="cloneSrcStrip"></div>
+        </div>
+
+        <!-- Existing Partitions Warning & Unallocate Prompt -->
+        <div class="clone-warn-bar hidden" id="cloneExistingWarn">
+          <div>
+            <strong>⚠ Destination Disk Has Existing Partitions</strong>
+            <div id="cloneExistingWarnText" class="muted-inline" style="color:#7C2D12;"></div>
+          </div>
+          <button type="button" class="win-btn danger" id="btnCloneUnallocate">Unallocate / Delete All Partitions…</button>
+        </div>
+
+        <!-- Destination Drop Zone & Partition Strip -->
+        <div class="clone-disk-card">
+          <div class="clone-card-head">
+            <span id="cloneDstTitle"><strong>Destination Disk Layout</strong></span>
+            <div class="inline-row">
+              <button type="button" class="win-btn" id="btnCloneClearDst">Clear Layout</button>
+            </div>
+          </div>
+          <div class="clone-strip drop-zone-strip" id="cloneDstStrip"></div>
+          <div class="clone-mode-row">
+            <strong>Sizing Mode:</strong>
+            <button type="button" class="win-btn" data-clone-mode="proportional" id="btnModeProp">Shrink / Expand to Fit (%)</button>
+            <button type="button" class="win-btn" data-clone-mode="exact" id="btnModeExact">Exact Partition Size</button>
+            <button type="button" class="win-btn" data-clone-mode="manual" id="btnModeManual">Manual Sizing</button>
+            <span class="muted-inline" style="margin-left:auto;">Drag right edge of a partition or edit GB below</span>
+          </div>
+        </div>
+
+        <!-- Partition Sizing Table -->
+        <div class="clone-table-wrap">
+          <table class="classic-table" id="clonePlanTable">
+            <thead>
+              <tr>
+                <th>Partition / Type</th>
+                <th>Source Size</th>
+                <th>Min (Used)</th>
+                <th style="width:240px;">Target Size (GB)</th>
+                <th>% Disk</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="clonePlanTbody"></tbody>
+          </table>
+        </div>
+
+        <div class="clone-summary" id="cloneSummary"></div>
+        <div class="clone-errors hidden" id="cloneErrors"></div>
+        <div class="inline-row" style="justify-content:space-between;margin-top:8px;flex-wrap:wrap;">
+          <button type="button" class="link-btn" id="btnCloneAdvOpts">⚙ Advanced Options…</button>
+          <span class="muted-inline" id="cloneOptsBadge">Intelligent Copy · SSD TRIM</span>
+          <label class="chk-line"><input type="checkbox" id="chkCloneCopyOnNext" checked /> Copy selected partitions when I click 'Finish'</label>
         </div>
       </div>
       <div class="wm-foot">
         <button class="win-btn" data-close-modal>Cancel</button>
-        <button class="win-btn" id="mfBtnShareNet">Share Selected on Network</button>
-        <button class="win-btn" id="mfBtnCopyLocal">Copy to Destination…</button>
-        <button class="win-btn primary" id="mfBtnAddQueue">Add Selected to Queue</button>
+        <button class="win-btn primary" id="btnCloneStart">Finish / Start Clone →</button>
+      </div>
+    </div>
+
+    <!-- Visual Disk Picker Popup (Macrium screenshot 3 look) -->
+    <div class="win-modal xwide hidden" id="modalDiskPicker">
+      <div class="wm-head" id="diskPickerTitle">Select Disk</div>
+      <div class="wm-body">
+        <p class="muted-inline" id="diskPickerHint" style="margin-top:0;">Click a disk below. Protected OS/Boot or currently selected disks are disabled.</p>
+        <div id="diskPickerList" class="disks-container"></div>
+      </div>
+      <div class="wm-foot">
+        <button type="button" class="win-btn" id="btnDiskPickerCancel">Cancel</button>
+      </div>
+    </div>
+
+    <!-- Cloning Options Dialog (Macrium screenshot 1 & 2 look) -->
+    <div class="win-modal wide hidden" id="modalCloneOptions">
+      <div class="wm-head">Cloning Options</div>
+      <div class="wm-body opt-shell">
+        <div class="opt-sidebar">
+          <div class="opt-cat">Clone</div>
+          <button type="button" class="opt-nav active" data-clopt="options">Options</button>
+          <button type="button" class="opt-nav" data-clopt="shutdown">Shutdown</button>
+        </div>
+        <div class="opt-content">
+          <div class="opt-pane active" id="clopt-options">
+            <div class="opt-heading">Clone Options</div>
+            <p class="muted-inline">Set options for disk cloning. Intelligent Copy will always be used if any target partition is smaller than its source partition.</p>
+            <label class="chk-line" style="font-weight:600;"><input type="radio" name="clCopyMode" value="intelligent" checked /> Perform an Intelligent Sector Copy (copies used files only).</label>
+            <div class="opt-indent">
+              <label class="chk-line"><input type="checkbox" id="clOptVerifyFs" /> Verify File System. Run read-only <code>chkdsk /scan</code> prior to cloning.</label>
+              <label class="chk-line"><input type="checkbox" id="clOptRapidDelta" /> Rapid delta clone. Sync changes only when destination layout matches.</label>
+              <label class="chk-line"><input type="checkbox" id="clOptSsdTrim" checked /> Enable SSD TRIM. Runs <code>Optimize-Volume -ReTrim</code> on SSD destination.</label>
+            </div>
+            <label class="chk-line" style="font-weight:600;margin-top:10px;"><input type="radio" name="clCopyMode" value="forensic" /> Perform a Forensic Sector Copy (raw <code>\\.\PhysicalDriveN</code>).</label>
+            <div class="muted-inline" style="margin-left:22px;">Copies exact raw sectors byte-for-byte on non-OS disks when destination &ge; source (full disk selected). For active Windows <code>C:\</code> or shrunk layouts, CopyFi uses live VSS filesystem cloning safely.</div>
+          </div>
+          <div class="opt-pane" id="clopt-shutdown">
+            <div class="opt-heading">Shutdown After Completion</div>
+            <p class="muted-inline">Set power saving options after the clone task completes cleanly (30-second countdown; abort with <code>shutdown /a</code>).</p>
+            <label class="chk-line"><input type="checkbox" id="clOptPowerEn" /> Enable Power Saving In Windows</label>
+            <div class="field-blk" style="margin-top:8px;max-width:240px;">
+              <select class="win-input" id="clOptPowerAct">
+                <option value="shutdown">Shutdown</option>
+                <option value="restart">Restart</option>
+                <option value="sleep">Sleep</option>
+                <option value="hibernate">Hibernate</option>
+              </select>
+            </div>
+            <div style="margin-top:12px;"><button type="button" class="link-btn" id="btnClOpenEmail">Configure Email Alerts (SMTP)…</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button type="button" class="win-btn" id="btnClOptCancel">Cancel</button>
+        <button type="button" class="win-btn primary" id="btnClOptOk">OK</button>
+      </div>
+    </div>
+
+    <!-- Disk Image Dialog (Macrium screenshot 4 look) -->
+    <div class="win-modal xwide hidden" id="modalImage">
+      <div class="wm-head">Disk Image — Select Source Drive(s) &amp; Partition(s)</div>
+      <div class="wm-body">
+        <div class="inline-row" style="justify-content:space-between;margin-bottom:6px;">
+          <strong>Source Drives / Partitions</strong>
+          <button type="button" class="win-btn" id="btnImgAddFolder">+ Add Folder…</button>
+        </div>
+        <div id="imgSourceList" class="img-source-list"></div>
+        <div class="inline-row" style="justify-content:space-between;margin:8px 0 10px;">
+          <strong>Total Selected: <span id="imgTotalSelected">0 B</span></strong>
+          <span class="muted-inline" id="imgOptsSummary">Compression: Medium · Auto-Verify</span>
+        </div>
+
+        <div class="field-blk" style="background:#F5F7FA;border:1px solid #D0D7DE;padding:9px;">
+          <label><strong>Destination Folder</strong></label>
+          <div class="inline-row">
+            <input type="text" class="win-input" id="imgDestDir" style="flex:1;" placeholder="Choose folder to store .cfimg archive…" />
+            <button type="button" class="win-btn" id="btnImgBrowseDest">Browse…</button>
+          </div>
+          <div class="quick-drives" id="imgQuickDrives"></div>
+          <div class="clone-top-grid" style="margin-top:8px;margin-bottom:0;">
+            <div class="field-blk" style="margin:0;">
+              <label>Backup File Name Template</label>
+              <input type="text" class="win-input" id="imgFileName" placeholder="{HOST}-{DATE}-{IMAGEID}" />
+              <div class="muted-inline">Supports <code>{HOST}</code>, <code>{DATE}</code>, <code>{DAY}</code>, <code>{IMAGEID}</code></div>
+            </div>
+            <div class="field-blk" style="margin:0;">
+              <label>Definition Name (optional, for saving/scheduling)</label>
+              <input type="text" class="win-input" id="imgDefName" placeholder="e.g. Weekly Data Backup" />
+            </div>
+          </div>
+        </div>
+        <div class="inline-row" style="justify-content:space-between;margin-top:8px;">
+          <button type="button" class="link-btn" id="btnImgAdvOpts">⚙ Advanced Options…</button>
+          <button type="button" class="win-btn" id="btnImgSaveDef">Save as Definition</button>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Cancel</button>
+        <button class="win-btn primary" id="btnImgStart">Finish / Create Image →</button>
+      </div>
+    </div>
+
+    <!-- Disk Image Advanced Options Dialog (Macrium screenshot 4 left dialog!) -->
+    <div class="win-modal wide hidden" id="modalImageOptions">
+      <div class="wm-head">Advanced Backup Options</div>
+      <div class="wm-body opt-shell">
+        <div class="opt-sidebar">
+          <div class="opt-cat">Backup</div>
+          <button type="button" class="opt-nav active" data-imgopt="compression">Compression</button>
+          <button type="button" class="opt-nav" data-imgopt="filesize">File Size</button>
+          <button type="button" class="opt-nav" data-imgopt="password">Password</button>
+          <button type="button" class="opt-nav" data-imgopt="verify">Auto Verify Image</button>
+          <button type="button" class="opt-nav" data-imgopt="ratelimit">Imaging Rate Limit</button>
+          <button type="button" class="opt-nav" data-imgopt="verifyfs">Verify File System</button>
+          <button type="button" class="opt-nav" data-imgopt="prefix">File Name Prefix</button>
+          <button type="button" class="opt-nav" data-imgopt="comments">Comments</button>
+          <button type="button" class="opt-nav" data-imgopt="shutdown">Shutdown</button>
+        </div>
+        <div class="opt-content">
+          <div class="opt-pane active" id="imgopt-compression">
+            <div class="opt-heading">Compression Level</div>
+            <p class="muted-inline">Compression reduces the image file size but may increase total backup time.</p>
+            <select class="win-input" id="imgOptComp" style="max-width:240px;margin-bottom:10px;">
+              <option value="none">None (Fastest)</option>
+              <option value="fast">Fast</option>
+              <option value="medium">Medium (Recommended)</option>
+              <option value="high">High (Smallest file)</option>
+            </select>
+            <label class="chk-line" style="font-weight:600;"><input type="radio" name="imgCopyMode" value="intelligent" checked /> Intelligent copy (Recommended)</label>
+            <div class="muted-inline" style="margin-left:22px;margin-bottom:8px;">Skips Recycle Bin, System Volume Information, and Windows pagefile/hibernation files.</div>
+            <label class="chk-line" style="font-weight:600;"><input type="radio" name="imgCopyMode" value="exact" /> Exact file copy</label>
+            <div class="muted-inline" style="margin-left:22px;">Includes all readable files inside the selected drive(s) or folder(s).</div>
+          </div>
+          <div class="opt-pane" id="imgopt-filesize">
+            <div class="opt-heading">Image Maximum File Size</div>
+            <p class="muted-inline">Split the `.cfimg` archive into numbered volumes (`.cfimg.001`, `.cfimg.002`, …) for FAT32 or external media.</p>
+            <div class="field-blk" style="max-width:220px;">
+              <label>Split Size in MB (0 = Single file)</label>
+              <input type="number" class="win-input" id="imgOptSplitMb" min="0" max="65536" value="0" />
+            </div>
+            <div class="quick-drives">
+              <button type="button" class="qd-btn" data-split-preset="0">Automatic</button>
+              <button type="button" class="qd-btn" data-split-preset="500">500 MB</button>
+              <button type="button" class="qd-btn" data-split-preset="4000">4 GB (FAT32)</button>
+            </div>
+          </div>
+          <div class="opt-pane" id="imgopt-password">
+            <div class="opt-heading">Password Protection (AES-256-GCM)</div>
+            <p class="muted-inline">Encrypts every file frame with PBKDF2-HMAC-SHA256 + hardware-accelerated Windows CNG AES-256-GCM. Leave blank for no encryption.</p>
+            <div class="field-blk" style="max-width:280px;">
+              <label>Password</label>
+              <input type="password" class="win-input" id="imgOptPassword" autocomplete="new-password" placeholder="Optional encryption password" />
+            </div>
+            <div class="muted-inline">Passwords are never saved in plaintext inside Backup Definitions.</div>
+          </div>
+          <div class="opt-pane" id="imgopt-verify">
+            <div class="opt-heading">Auto Verify Image</div>
+            <p class="muted-inline">Immediately re-reads the created archive (and all split parts) to verify SHA-256 checksums and AES-GCM tags.</p>
+            <label class="chk-line"><input type="checkbox" id="imgOptAutoVerify" checked /> Automatically verify image after creation</label>
+          </div>
+          <div class="opt-pane" id="imgopt-ratelimit">
+            <div class="opt-heading">Imaging Rate Limit</div>
+            <label class="chk-line"><input type="checkbox" id="imgOptRateEn" /> Enable rate limiting</label>
+            <div class="field-blk" style="max-width:220px;margin-top:8px;">
+              <label>Limit transfer rate (Mb/s, 1–20000)</label>
+              <input type="number" class="win-input" id="imgOptRateMbps" min="1" max="20000" value="500" />
+            </div>
+          </div>
+          <div class="opt-pane" id="imgopt-verifyfs">
+            <div class="opt-heading">Verify File System</div>
+            <p class="muted-inline">Runs a non-destructive read-only <code>chkdsk /scan</code> on source NTFS drives before imaging.</p>
+            <label class="chk-line"><input type="checkbox" id="imgOptVerifyFs" /> Verify source file system before imaging</label>
+          </div>
+          <div class="opt-pane" id="imgopt-prefix">
+            <div class="opt-heading">Backup Set File Name Prefix</div>
+            <input type="text" class="win-input" id="imgOptPrefix" value="{HOST}-{DATE}-{IMAGEID}" style="max-width:300px;" />
+            <div class="muted-inline" style="margin-top:6px;">Tokens: <code>{HOST}</code>, <code>{DATE}</code>, <code>{DAY}</code>, <code>{IMAGEID}</code></div>
+          </div>
+          <div class="opt-pane" id="imgopt-comments">
+            <div class="opt-heading">Image Comments</div>
+            <textarea class="win-input" id="imgOptComments" rows="5" placeholder="Optional description stored inside manifest.json…"></textarea>
+          </div>
+          <div class="opt-pane" id="imgopt-shutdown">
+            <div class="opt-heading">Shutdown After Completion</div>
+            <label class="chk-line"><input type="checkbox" id="imgOptPowerEn" /> Enable Power Saving In Windows</label>
+            <div class="field-blk" style="max-width:220px;margin-top:8px;">
+              <select class="win-input" id="imgOptPowerAct">
+                <option value="shutdown">Shutdown</option>
+                <option value="restart">Restart</option>
+                <option value="sleep">Sleep</option>
+                <option value="hibernate">Hibernate</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button type="button" class="win-btn" id="btnImgOptCancel">Cancel</button>
+        <button type="button" class="win-btn primary" id="btnImgOptOk">OK</button>
+      </div>
+    </div>
+
+    <!-- Restore Image Dialog -->
+    <div class="win-modal wide hidden" id="modalRestore">
+      <div class="wm-head">Restore from CopyFi Image (.cfimg)</div>
+      <div class="wm-body">
+        <div class="field-blk">
+          <label><strong>Image File (.cfimg / .cfimg.001)</strong></label>
+          <div class="inline-row">
+            <input type="text" class="win-input" id="rstImagePath" style="flex:1;" placeholder="Choose a .cfimg backup image…" />
+            <button type="button" class="win-btn" id="btnRstBrowseImg">Browse…</button>
+            <button type="button" class="win-btn" id="btnRstInspect">Inspect</button>
+          </div>
+        </div>
+        <div id="rstManifestBox" class="space-summary" style="margin-bottom:8px;">
+          <span class="muted-inline">Pick an image and click <strong>Inspect</strong> to preview its contents.</span>
+        </div>
+        <div class="field-blk hidden" id="rstPasswordWrap">
+          <label><strong>Password (Encrypted Image)</strong></label>
+          <input type="password" class="win-input" id="rstPassword" placeholder="Enter image password" style="max-width:280px;" />
+        </div>
+        <div class="field-blk">
+          <label><strong>Destination Folder</strong></label>
+          <div class="inline-row">
+            <input type="text" class="win-input" id="rstDestDir" style="flex:1;" placeholder="Folder or drive to restore files into…" />
+            <button type="button" class="win-btn" id="btnRstBrowseDest">Browse…</button>
+          </div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Cancel</button>
+        <button class="win-btn primary" id="btnRstStart">Start Restore →</button>
+      </div>
+    </div>
+
+    <!-- Schedule Editor Dialog -->
+    <div class="win-modal hidden" id="modalSchedule">
+      <div class="wm-head">Add Scheduled Backup</div>
+      <div class="wm-body">
+        <div class="field-blk">
+          <label>Backup Definition</label>
+          <select class="win-input" id="schDefSelect"></select>
+        </div>
+        <div class="field-blk">
+          <label>Frequency</label>
+          <select class="win-input" id="schFreq">
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+            <option value="hourly">Every N Hours</option>
+          </select>
+        </div>
+        <div class="field-blk" id="schTimeWrap">
+          <label>Time (24-hour HH:MM)</label>
+          <input type="time" class="win-input" id="schTime" value="02:00" />
+        </div>
+        <div class="field-blk hidden" id="schDayWrap">
+          <label>Day of Week</label>
+          <select class="win-input" id="schWeekday">
+            <option value="0">Monday</option>
+            <option value="1">Tuesday</option>
+            <option value="2">Wednesday</option>
+            <option value="3">Thursday</option>
+            <option value="4">Friday</option>
+            <option value="5">Saturday</option>
+            <option value="6">Sunday</option>
+          </select>
+        </div>
+        <div class="field-blk hidden" id="schHoursWrap">
+          <label>Interval (Hours)</label>
+          <input type="number" class="win-input" id="schHours" min="1" max="168" value="24" />
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn" data-close-modal>Cancel</button>
+        <button class="win-btn primary" id="btnSchSave">Save Schedule</button>
+      </div>
+    </div>
+
+    <!-- Script Export Preview Modal -->
+    <div class="win-modal wide hidden" id="modalScript">
+      <div class="wm-head">Exported PowerShell Backup Script</div>
+      <div class="wm-body">
+        <textarea id="scriptPreview" class="win-input" rows="16" style="width:100%;font-family:Consolas,monospace;font-size:11.5px;" readonly></textarea>
+      </div>
+      <div class="wm-foot">
+        <button type="button" class="win-btn" id="btnScriptCopy">Copy Script</button>
+        <button type="button" class="win-btn" id="btnScriptSaveFile">Save .ps1 to Folder…</button>
+        <button type="button" class="win-btn primary" data-close-modal>Close</button>
+      </div>
+    </div>
+
+    <!-- Mandatory Yes / No Confirmation Popup before erasing destination disk -->
+    <div class="win-modal hidden" id="modalCloneConfirm">
+      <div class="wm-head" style="background:#FEE2E2;color:#991B1B;border-bottom-color:#FCA5A5;">⚠ Confirm Erase Entire Destination Disk</div>
+      <div class="wm-body">
+        <div class="clone-confirm-alert">
+          <strong>This operation will erase the entire destination disk!</strong>
+          <div id="cloneConfirmDesc" style="margin-top:6px;"></div>
+        </div>
+        <div id="cloneConfirmParts" class="clone-confirm-parts"></div>
+        <p style="margin:12px 0 4px;font-weight:700;font-size:13px;">Do you want to continue?</p>
+        <div class="muted-inline">Windows will ask for Administrator (UAC) permission right after clicking <strong>Yes</strong>.</div>
+      </div>
+      <div class="wm-foot">
+        <button class="win-btn primary" id="btnCloneConfirmNo">No (Cancel)</button>
+        <button class="win-btn danger-solid" id="btnCloneConfirmYes">Yes, Erase Disk &amp; Continue</button>
+      </div>
+    </div>
+
+    <!-- Bootable Rescue Media Builder Modal -->
+    <div class="win-modal wide hidden" id="modalRescue">
+      <div class="wm-head">Create Bootable Rescue Media (Windows RE + CopyFi)</div>
+      <div class="wm-body">
+        <div id="rescueCapsBox" class="space-summary" style="margin-bottom:10px;">Checking Windows RE &amp; ADK availability…</div>
+        <label class="chk-line" style="font-weight:600;"><input type="radio" name="rescueMode" value="usb" checked /> Bootable Recovery USB Flash Drive (Recommended — USB drives only)</label>
+        <div class="field-blk" style="margin:6px 0 12px 22px;">
+          <select class="win-input" id="rescueUsbSelect"></select>
+          <div class="muted-inline">Formats the selected USB drive as FAT32 GPT with Windows Recovery Environment + CopyFi Portable. Internal drives and OS disks are strictly blocked.</div>
+        </div>
+        <label class="chk-line" style="font-weight:600;"><input type="radio" name="rescueMode" value="iso" /> Bootable Rescue ISO File (Requires Windows ADK <code>oscdimg.exe</code>)</label>
+        <div class="field-blk" style="margin:6px 0 0 22px;">
+          <div class="inline-row">
+            <input type="text" class="win-input" id="rescueIsoDir" style="flex:1;" placeholder="Output folder for CopyFi-Rescue.iso…" />
+            <button type="button" class="win-btn" id="btnRescueBrowseIso">Browse…</button>
+          </div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button type="button" class="win-btn" data-close-modal>Cancel</button>
+        <button type="button" class="win-btn primary" id="btnRescueBuild">Build Rescue Media →</button>
+      </div>
+    </div>
+
+    <!-- System Tools Modal (Real DISM FFU Sector Imaging, IMAPI2 Optical Burner, SQL/Exchange Probe) -->
+    <div class="win-modal xwide hidden" id="modalSysTools">
+      <div class="wm-head">System &amp; Server Tools (Real Windows Capabilities)</div>
+      <div class="wm-body">
+        <div id="sysCapsSummary" class="space-summary" style="margin-bottom:10px;">Probing hardware &amp; Windows services…</div>
+        <div class="exp-grid">
+          <div class="panel-box">
+            <h3>DISM Sector-Level FFU Disk Image</h3>
+            <p class="muted-inline">Microsoft's built-in sector-level disk image format (non-OS disks only, requires UAC).</p>
+            <div class="field-blk">
+              <label>Source Disk (Capture .ffu)</label>
+              <select class="win-input" id="ffuSrcDisk"></select>
+            </div>
+            <div class="field-blk">
+              <label>Destination Folder</label>
+              <div class="inline-row">
+                <input type="text" class="win-input" id="ffuDestDir" style="flex:1;" />
+                <button type="button" class="win-btn" id="btnFfuBrowseDest">Browse…</button>
+              </div>
+            </div>
+            <button type="button" class="win-btn primary" id="btnFfuCapture">Capture Sector-Level .ffu →</button>
+            <hr style="margin:12px 0;border:none;border-top:1px solid #E2E2E2;" />
+            <div class="field-blk">
+              <label>Apply Existing .ffu Image to Non-OS Disk</label>
+              <div class="inline-row">
+                <input type="text" class="win-input" id="ffuApplyPath" style="flex:1;" placeholder="Select .ffu file…" />
+                <button type="button" class="win-btn" id="btnFfuPickFile">Browse…</button>
+              </div>
+              <select class="win-input" id="ffuApplyDisk" style="margin-top:4px;"></select>
+            </div>
+            <button type="button" class="win-btn danger" id="btnFfuApply">Erase Target &amp; Apply .ffu…</button>
+          </div>
+          <div class="panel-box">
+            <h3>Optical Burner (CD / DVD / Blu-ray via IMAPI2)</h3>
+            <div id="opticalStatus" class="muted-inline" style="margin-bottom:6px;">Checking optical drives…</div>
+            <div class="field-blk">
+              <label>File / Folder / .cfimg to Burn</label>
+              <div class="inline-row">
+                <input type="text" class="win-input" id="burnSrcPath" style="flex:1;" />
+                <button type="button" class="win-btn" id="btnBurnBrowse">Browse…</button>
+              </div>
+            </div>
+            <button type="button" class="win-btn" id="btnBurnStart">Burn Disc</button>
+            <hr style="margin:12px 0;border:none;border-top:1px solid #E2E2E2;" />
+            <h3>SQL Server &amp; Exchange Server</h3>
+            <div id="serverStatus" class="muted-inline" style="margin-bottom:6px;">Checking local server services…</div>
+            <div class="field-blk">
+              <label>SQL Database Backup (<code>sqlcmd</code>)</label>
+              <input type="text" class="win-input" id="sqlServerInput" value="localhost" placeholder="Server instance" />
+              <input type="text" class="win-input" id="sqlDbInput" placeholder="Database name" style="margin-top:4px;" />
+              <input type="text" class="win-input" id="sqlBakInput" placeholder="Destination .bak path (e.g. D:\Backup\db.bak)" style="margin-top:4px;" />
+            </div>
+            <button type="button" class="win-btn" id="btnSqlBackup">Run SQL Backup</button>
+          </div>
+        </div>
+      </div>
+      <div class="wm-foot">
+        <button type="button" class="win-btn primary" data-close-modal>Close</button>
       </div>
     </div>
 
@@ -668,9 +1432,8 @@
 
   <!-- Right-Click Context Menu for Disks & Partitions -->
   <div class="ctx-menu hidden" id="diskCtxMenu">
-    <button data-ctx="share-paired">Share Checked Drive(s) to Paired Device…</button>
-    <button data-ctx="copy-local">Copy Entire Drive / Checked Disk(s) to Destination…</button>
-    <hr />
+    <button data-ctx="clone-disk">Clone this disk…</button>
+    <button data-ctx="image-disk">Image this disk / partition…</button>
     <button data-ctx="browse-folders">Browse &amp; Select Folders Inside This Drive…</button>
     <button data-ctx="open-explorer">Open Drive in Windows Explorer</button>
     <hr />
@@ -678,6 +1441,8 @@
     <button data-ctx="net-share-rw">Enable Network Share (Read + Write)</button>
     <button data-ctx="net-share-full">Enable Network Share (Full Access)</button>
     <hr />
+    <button data-ctx="share-paired">Share Checked Drive(s) to Connected Device…</button>
+    <button data-ctx="copy-local">Copy Entire Drive / Checked Disk(s) to Destination…</button>
     <button data-ctx="add-queue">Add Checked Drive(s) to Send Queue</button>
   </div>
 

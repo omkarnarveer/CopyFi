@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import queue
@@ -13,34 +14,28 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from .utils import get_resource_dir, sanitize_filename
+from .win_dialogs import pick_files as _win_pick_files, pick_folder as _win_pick_folder, pick_image_file as _win_pick_image
 
 
 def _tk_pick_files() -> List[str]:
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        paths = filedialog.askopenfilenames(title="CopyFi — Select Files")
-        root.destroy()
-        return list(paths)
-    except Exception:
-        return []
+    return _win_pick_files(title="CopyFi - Select Files")
 
 
-def _tk_pick_folder(title: str = "CopyFi — Select Folder") -> str:
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        path = filedialog.askdirectory(title=title)
-        root.destroy()
-        return path or ""
-    except Exception:
-        return ""
+def _tk_pick_folder(title: str = "CopyFi - Select Folder") -> str:
+    return _win_pick_folder(title=title)
+
+
+def _get_desktop_ui_version() -> str:
+    web_dir = get_resource_dir() / "web"
+    h = hashlib.sha256()
+    for fname in ("index.html", "app.css", "app.js"):
+        fp = web_dir / fname
+        try:
+            h.update(fname.encode("utf-8"))
+            h.update(fp.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:12]
 
 
 class LocalControlServer(http.server.ThreadingHTTPServer):
@@ -87,12 +82,15 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _send_file(self, data: bytes, ctype: str, cache: str = "no-cache") -> None:
+    def _send_file(self, data: bytes, ctype: str, cache: str = "no-store, no-cache, must-revalidate, max-age=0") -> None:
         try:
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", cache)
+            if "no-store" in cache:
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Expires", "0")
             self.end_headers()
             self.wfile.write(data)
         except OSError:
@@ -145,10 +143,20 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
             return self._send_json(200, self.engine.get_full_state())
 
         if path == "/api/qr":
-            include_pin = query.get("pin", ["0"])[0] == "1"
+            pin_arg = query.get("pin")
+            inc_pin = (pin_arg[0] == "1") if pin_arg else None
             try:
-                svg = self.engine.get_qr_svg(include_pin=include_pin)
+                svg = self.engine.get_qr_svg(include_pin=inc_pin)
                 return self._send_file(svg.encode("utf-8"), "image/svg+xml; charset=utf-8", cache="no-store")
+            except Exception as exc:
+                return self._send_json(500, {"error": str(exc)})
+
+        if path == "/api/qr/meta":
+            pin_arg = query.get("pin")
+            inc_pin = (pin_arg[0] == "1") if pin_arg else None
+            force_rot = query.get("refresh", ["0"])[0] == "1"
+            try:
+                return self._send_json(200, self.engine.get_qr_state(include_pin=inc_pin, force_rotate=force_rot))
             except Exception as exc:
                 return self._send_json(500, {"error": str(exc)})
 
@@ -223,11 +231,27 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
 
             if path == "/api/scan/lan":
                 def _run():
+                    self.engine.events.publish("lan_devices", {
+                        "lan_devices": self.engine.list_all_wifi_devices(),
+                        "web_clients": self.engine.list_web_clients(),
+                        "scanning": True,
+                        "last_scan_subnet": self.engine.discovery.last_scan_subnet,
+                        "last_scan_ts": self.engine.discovery.last_scan_ts,
+                    })
                     found = self.engine.discovery.scan_subnet()
+                    all_devs = self.engine.list_all_wifi_devices()
+                    copyfi_cnt = sum(1 for d in all_devs if d.get("is_copyfi"))
+                    web_cnt = sum(1 for d in all_devs if d.get("is_webdrop") and not d.get("is_copyfi"))
+                    lan_cnt = len(all_devs)
+                    parts = [f"{lan_cnt} Wi-Fi/LAN device(s)"]
+                    if copyfi_cnt:
+                        parts.append(f"{copyfi_cnt} CopyFi peer(s)")
+                    if web_cnt:
+                        parts.append(f"{web_cnt} Web Drop")
                     self.engine.notify_toast(
                         "info",
-                        f"Network scan complete — {len(self.engine.discovery.list_peers())} peer(s) visible"
-                        + (f" (+{found} new)" if found else ""),
+                        "Network scan complete — " + ", ".join(parts)
+                        + (f" (+{found} new CopyFi)" if found else ""),
                     )
                 threading.Thread(target=_run, daemon=True).start()
                 return self._send_json(200, {"ok": True})
@@ -344,6 +368,242 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 from .disks import list_physical_disks
                 return self._send_json(200, {"ok": True, "disks": list_physical_disks(force_refresh=True)})
 
+            if path == "/api/clone/plan":
+                raw_manual = body.get("manual_sizes") if isinstance(body.get("manual_sizes"), dict) else None
+                plan = self.engine.plan_disk_clone(
+                    source_disk_number=int(body.get("source_disk_number")),
+                    dest_disk_number=int(body.get("dest_disk_number")),
+                    selected_part_ids=list(body.get("selected_part_ids") or []),
+                    mode=str(body.get("mode") or "proportional"),
+                    manual_sizes={str(k): int(v) for k, v in raw_manual.items()} if raw_manual else None,
+                )
+                return self._send_json(200, {"ok": True, "plan": plan})
+
+            if path == "/api/clone/unallocate":
+                res = self.engine.unallocate_disk(
+                    dest_disk_number=int(body.get("dest_disk_number")),
+                    confirm_erase=bool(body.get("confirm_erase", False)),
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/clone/start":
+                raw_manual = body.get("manual_sizes") if isinstance(body.get("manual_sizes"), dict) else None
+                raw_opts = body.get("options") if isinstance(body.get("options"), dict) else None
+                res = self.engine.execute_disk_clone(
+                    source_disk_number=int(body.get("source_disk_number")),
+                    dest_disk_number=int(body.get("dest_disk_number")),
+                    selected_part_ids=list(body.get("selected_part_ids") or []),
+                    mode=str(body.get("mode") or "proportional"),
+                    manual_sizes={str(k): int(v) for k, v in raw_manual.items()} if raw_manual else None,
+                    confirm_erase=bool(body.get("confirm_erase", False)),
+                    options=raw_opts,
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/images/list":
+                return self._send_json(200, {"ok": True, "images": self.engine.imager.list_images()})
+
+            if path == "/api/images/inspect":
+                from .imager import inspect_image_manifest
+                man = inspect_image_manifest(str(body.get("path") or ""))
+                return self._send_json(200, {"ok": True, "manifest": man})
+
+            if path == "/api/images/scan":
+                folder = str(body.get("folder") or "").strip()
+                if not folder:
+                    folder = self._pick_folder("Scan Folder for CopyFi Disk Images (.cfimg)")
+                if not folder:
+                    return self._send_json(200, {"ok": False, "cancelled": True})
+                found = self.engine.imager.scan_folder_for_images(folder)
+                self.engine.events.publish("images_updated", {
+                    "images": self.engine.imager.list_images(),
+                    "definitions": self.engine.imager.list_definitions(),
+                    "schedules": self.engine.imager.list_schedules(),
+                })
+                return self._send_json(200, {"ok": True, "found": len(found), "images": self.engine.imager.list_images()})
+
+            if path == "/api/images/create":
+                res = self.engine.imager.start_create_image(
+                    sources=list(body.get("sources") or []),
+                    dest_dir=str(body.get("dest_dir") or ""),
+                    options=body.get("options") if isinstance(body.get("options"), dict) else None,
+                    definition_id=str(body.get("definition_id") or ""),
+                    name=str(body.get("name") or ""),
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/images/verify":
+                res = self.engine.imager.start_verify_image(
+                    image_path=str(body.get("path") or ""),
+                    password=str(body.get("password") or ""),
+                    image_id=str(body.get("image_id") or ""),
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/images/restore":
+                res = self.engine.imager.start_restore_image(
+                    image_path=str(body.get("path") or ""),
+                    dest_dir=str(body.get("dest_dir") or ""),
+                    password=str(body.get("password") or ""),
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/images/delete":
+                ok = self.engine.imager.delete_image(
+                    str(body.get("image_id") or ""),
+                    delete_files=bool(body.get("delete_files", False)),
+                )
+                self.engine.events.publish("images_updated", {
+                    "images": self.engine.imager.list_images(),
+                    "definitions": self.engine.imager.list_definitions(),
+                    "schedules": self.engine.imager.list_schedules(),
+                })
+                return self._send_json(200, {"ok": ok, "images": self.engine.imager.list_images()})
+
+            if path == "/api/definitions/list":
+                return self._send_json(200, {"ok": True, "definitions": self.engine.imager.list_definitions()})
+
+            if path == "/api/definitions/save":
+                rec = self.engine.imager.save_definition(body)
+                self.engine.events.publish("images_updated", {
+                    "images": self.engine.imager.list_images(),
+                    "definitions": self.engine.imager.list_definitions(),
+                    "schedules": self.engine.imager.list_schedules(),
+                })
+                return self._send_json(200, {"ok": True, "definition": rec})
+
+            if path == "/api/definitions/delete":
+                ok = self.engine.imager.delete_definition(str(body.get("id") or ""))
+                self.engine.events.publish("images_updated", {
+                    "images": self.engine.imager.list_images(),
+                    "definitions": self.engine.imager.list_definitions(),
+                    "schedules": self.engine.imager.list_schedules(),
+                })
+                return self._send_json(200, {"ok": ok})
+
+            if path == "/api/definitions/run":
+                res = self.engine.imager.run_definition(
+                    str(body.get("id") or ""),
+                    password=str(body.get("password") or ""),
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/schedules/save":
+                rec = self.engine.imager.save_schedule(body)
+                self.engine.events.publish("images_updated", {
+                    "images": self.engine.imager.list_images(),
+                    "definitions": self.engine.imager.list_definitions(),
+                    "schedules": self.engine.imager.list_schedules(),
+                })
+                return self._send_json(200, {"ok": True, "schedule": rec})
+
+            if path == "/api/schedules/toggle":
+                ok = self.engine.imager.toggle_schedule(str(body.get("id") or ""), bool(body.get("enabled", True)))
+                self.engine.events.publish("images_updated", {
+                    "images": self.engine.imager.list_images(),
+                    "definitions": self.engine.imager.list_definitions(),
+                    "schedules": self.engine.imager.list_schedules(),
+                })
+                return self._send_json(200, {"ok": ok})
+
+            if path == "/api/schedules/delete":
+                ok = self.engine.imager.delete_schedule(str(body.get("id") or ""))
+                self.engine.events.publish("images_updated", {
+                    "images": self.engine.imager.list_images(),
+                    "definitions": self.engine.imager.list_definitions(),
+                    "schedules": self.engine.imager.list_schedules(),
+                })
+                return self._send_json(200, {"ok": ok})
+
+            if path == "/api/scripts/export":
+                def_id = str(body.get("definition_id") or "")
+                script = self.engine.imager.generate_ps_script(def_id)
+                out_dir = str(body.get("dest_dir") or "").strip()
+                saved_path = ""
+                if out_dir:
+                    p = Path(out_dir)
+                    p.mkdir(parents=True, exist_ok=True)
+                    fp = p / f"copyfi_backup_{sanitize_filename(def_id)}.ps1"
+                    fp.write_text(script, encoding="utf-8-sig")
+                    saved_path = str(fp)
+                return self._send_json(200, {"ok": True, "script": script, "path": saved_path})
+
+            if path == "/api/pick/image":
+                return self._send_json(200, {"path": _win_pick_image("Select CopyFi Disk Image")})
+
+            if path == "/api/email/test":
+                from .email_alerts import normalize_email_settings, send_email_sync
+                raw_cfg = body.get("email_settings") if isinstance(body.get("email_settings"), dict) else {}
+                merged = normalize_email_settings(raw_cfg, self.engine.config.get("email_settings", {}))
+                ok, msg = send_email_sync(
+                    merged,
+                    subject=f"CopyFi Test Email ({self.engine.config.get('device_name', 'PC')})",
+                    body="SMTP email alerts are configured and working on CopyFi.",
+                )
+                return self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "error": "" if ok else msg})
+
+            if path == "/api/system/capabilities":
+                from .system_tools import probe_system_capabilities
+                return self._send_json(200, {"ok": True, **probe_system_capabilities()})
+
+            if path == "/api/system/restart_admin":
+                from .system_tools import restart_as_admin
+                ok, msg = restart_as_admin()
+                if ok and "Relaunching" in msg:
+                    threading.Timer(0.4, self.engine.request_app_exit).start()
+                return self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "error": "" if ok else msg})
+
+            if path == "/api/ffu/capture":
+                from .system_tools import start_ffu_capture
+                res = start_ffu_capture(
+                    self.engine.data_dir,
+                    int(body.get("source_disk_number")),
+                    str(body.get("dest_dir") or ""),
+                    str(body.get("name") or ""),
+                    self.engine._on_clone_event,
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/ffu/apply":
+                from .system_tools import start_ffu_apply
+                res = start_ffu_apply(
+                    self.engine.data_dir,
+                    str(body.get("ffu_path") or ""),
+                    int(body.get("dest_disk_number")),
+                    bool(body.get("confirm_erase", False)),
+                    self.engine._on_clone_event,
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/rescue/build":
+                from .system_tools import start_rescue_media
+                res = start_rescue_media(
+                    self.engine.data_dir,
+                    str(body.get("mode") or "usb"),
+                    int(body.get("usb_disk_number") or -1),
+                    str(body.get("dest_iso_dir") or ""),
+                    self.engine._on_clone_event,
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/optical/burn":
+                from .system_tools import burn_to_optical
+                res = burn_to_optical(
+                    str(body.get("source_path") or ""),
+                    str(body.get("volume_label") or "COPYFI_BACKUP"),
+                    self.engine._on_image_event,
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/sql/backup":
+                from .system_tools import run_sql_backup
+                ok, msg = run_sql_backup(
+                    str(body.get("server") or "localhost"),
+                    str(body.get("database") or ""),
+                    str(body.get("dest_bak_path") or ""),
+                )
+                return self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "error": "" if ok else msg})
+
             if path == "/api/session/select":
                 self.engine.set_active_session(str(body.get("session_id") or ""))
                 return self._send_json(200, {"ok": True})
@@ -356,9 +616,64 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 ok = self.engine.unpair_session(str(body.get("session_id") or ""))
                 return self._send_json(200, {"ok": ok})
 
-            if path == "/api/shares/all_drives":
-                cnt = self.engine.share_all_drives(allow_upload=bool(body.get("allow_upload", False)))
-                return self._send_json(200, {"ok": True, "count": cnt})
+            if path == "/api/webclient/disconnect":
+                res = self.engine.disconnect_web_client(str(body.get("ip") or ""))
+                return self._send_json(200, res)
+
+            if path == "/api/webclient/approval/decide":
+                res = self.engine.decide_web_approval(
+                    str(body.get("client_id") or ""),
+                    bool(body.get("approved", False)),
+                    trust=bool(body.get("trust", True)),
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/webclient/rename":
+                res = self.engine.rename_web_client(
+                    str(body.get("client_id") or ""),
+                    str(body.get("custom_name") or ""),
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/system/net_diag":
+                from .net_diag import diagnose_lan_access
+                res = diagnose_lan_access(
+                    int(self.engine.actual_share_port),
+                    int(self.engine.config.get("discovery_port", 38525)),
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/schedules/task_scheduler":
+                from .net_diag import register_windows_task, remove_windows_task
+                sid = str(body.get("schedule_id") or "")
+                enabled = bool(body.get("enabled", True))
+                if enabled:
+                    sch = next((s for s in self.engine.imager.list_schedules() if s.get("id") == sid), None)
+                    if not sch:
+                        return self._send_json(404, {"ok": False, "error": "Schedule not found"})
+                    ok, msg = register_windows_task(sch)
+                else:
+                    ok, msg = remove_windows_task(sid)
+                return self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "error": "" if ok else msg})
+
+            if path == "/api/webclient/send":
+                res = self.engine.send_paths_to_web_client(
+                    paths=list(body.get("paths") or []),
+                    target_ip=str(body.get("target_ip") or "*"),
+                    target_client_id=str(body.get("client_id") or ""),
+                    target_name=str(body.get("target_name") or ""),
+                    message=str(body.get("message") or ""),
+                )
+                return self._send_json(200, res)
+
+            if path == "/api/webclient/send_clipboard":
+                res = self.engine.send_clipboard_to_web_client(
+                    text=str(body.get("text") or ""),
+                    target_ip=str(body.get("target_ip") or "*"),
+                    target_client_id=str(body.get("client_id") or ""),
+                    target_name=str(body.get("target_name") or ""),
+                )
+                return self._send_json(200, res)
 
             if path == "/api/clipboard/send":
                 peer = self.engine.discovery.get_peer(str(body.get("peer_id") or ""))
@@ -497,17 +812,28 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
         fpath = get_resource_dir() / "web" / filename
         if not fpath.exists():
             return self._send_json(404, {"error": f"Missing {filename}"})
-        self._send_file(fpath.read_bytes(), content_type)
+        data = fpath.read_bytes()
+        if filename == "index.html":
+            ver = _get_desktop_ui_version()
+            html = data.decode("utf-8", errors="replace")
+            html = html.replace('href="/app.css"', f'href="/app.css?v={ver}"')
+            html = html.replace(
+                '<script src="/app.js"></script>',
+                f'<script>window.__COPYFI_UI_VER__="{ver}";</script>\n  <script src="/app.js?v={ver}"></script>',
+            )
+            data = html.encode("utf-8")
+        self._send_file(data, content_type, cache="no-store, no-cache, must-revalidate, max-age=0")
 
     def _handle_sse(self) -> None:
         q = self.engine.events.subscribe()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "no-store, no-cache")
             self.send_header("Connection", "keep-alive")
             self.end_headers()
-            self.wfile.write(b": connected\n\n")
+            hello = json.dumps({"ui_version": _get_desktop_ui_version()}, separators=(",", ":"))
+            self.wfile.write(f"event: hello\ndata: {hello}\n\n".encode("utf-8"))
             self.wfile.flush()
 
             while True:

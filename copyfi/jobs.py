@@ -23,8 +23,18 @@ class JobStore:
         self.path = path
         self._lock = threading.RLock()
         self._jobs: Dict[str, dict] = {}
+        self._file_maps: Dict[str, Dict[str, dict]] = {}
         self._last_flush = 0.0
         self.load_and_recover()
+
+    def _index_job_locked(self, job: dict) -> Dict[str, dict]:
+        fmap: Dict[str, dict] = {}
+        for f in job.get("files", []):
+            rp = f.get("rel_path")
+            if rp is not None:
+                fmap[rp] = f
+        self._file_maps[job["transfer_id"]] = fmap
+        return fmap
 
     def load_and_recover(self) -> List[dict]:
         """Load persisted jobs and mark any previously active job as 'interrupted' (ready to resume)."""
@@ -43,6 +53,10 @@ class JobStore:
                 self._jobs = {}
                 return recovered
 
+            self._file_maps = {}
+            for job in self._jobs.values():
+                if isinstance(job, dict) and job.get("transfer_id"):
+                    self._index_job_locked(job)
             changed = False
             for job in self._jobs.values():
                 if job.get("status") in ACTIVE_STATUSES:
@@ -109,6 +123,7 @@ class JobStore:
             job.setdefault("created_at", time.time())
             job["updated_at"] = time.time()
             self._jobs[job["transfer_id"]] = job
+            self._index_job_locked(job)
             self._flush_locked(force=force_flush)
             return self._public_summary(job)
 
@@ -128,6 +143,8 @@ class JobStore:
             if not j:
                 return None
             j.update(patch)
+            if "files" in patch:
+                self._index_job_locked(j)
             j["updated_at"] = time.time()
             self._flush_locked(force=force_flush)
             return self._public_summary(j)
@@ -144,19 +161,32 @@ class JobStore:
             j = self._jobs.get(transfer_id)
             if not j:
                 return
-            for f in j.get("files", []):
-                if f.get("rel_path") == rel_path:
-                    f["bytes_done"] = int(bytes_done)
-                    if status:
-                        f["status"] = status
-                    break
-            j["bytes_done"] = sum(int(f.get("bytes_done", 0)) for f in j.get("files", []))
-            j["files_done"] = sum(1 for f in j.get("files", []) if f.get("status") in ("completed", "skipped"))
+            fmap = self._file_maps.get(transfer_id)
+            if fmap is None:
+                fmap = self._index_job_locked(j)
+            target = fmap.get(rel_path)
+            if target is not None:
+                old_bytes = int(target.get("bytes_done", 0))
+                new_bytes = max(0, int(bytes_done))
+                old_done = target.get("status") in ("completed", "skipped")
+                target["bytes_done"] = new_bytes
+                if status:
+                    target["status"] = status
+                new_done = target.get("status") in ("completed", "skipped")
+                j["bytes_done"] = max(0, int(j.get("bytes_done", 0)) + (new_bytes - old_bytes))
+                if new_done and not old_done:
+                    j["files_done"] = int(j.get("files_done", 0)) + 1
+                elif old_done and not new_done:
+                    j["files_done"] = max(0, int(j.get("files_done", 0)) - 1)
+            else:
+                j["bytes_done"] = sum(int(f.get("bytes_done", 0)) for f in j.get("files", []))
+                j["files_done"] = sum(1 for f in j.get("files", []) if f.get("status") in ("completed", "skipped"))
             j["updated_at"] = time.time()
             self._flush_locked(force=force_flush)
 
     def remove(self, transfer_id: str) -> Optional[dict]:
         with self._lock:
+            self._file_maps.pop(transfer_id, None)
             j = self._jobs.pop(transfer_id, None)
             if j is not None:
                 self._flush_locked(force=True)

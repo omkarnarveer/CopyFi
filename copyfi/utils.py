@@ -106,7 +106,13 @@ def default_config() -> dict:
         "trusted_devices": [],  # list of {"device_id": ..., "device_name": ...}
         "require_pin": False,
         "require_handshake": True,
+        "require_web_approval": False,
         "encrypt_transfers": True,
+        "https_enabled": False,
+        "mdns_enabled": True,
+        "qr_dynamic_enabled": False,
+        "qr_embed_pin": False,
+        "qr_rotate_seconds": 30,
         "pin_code": f"{secrets.randbelow(900000) + 100000}",
         "conflict_policy": "merge",  # merge | resume | rename | overwrite | skip
         "verify_checksum": True,
@@ -115,6 +121,41 @@ def default_config() -> dict:
         "bluetooth_enabled": True,
         "bluetooth_channel": 0,  # 0 = auto allocate
         "shares": [],  # [{"id", "name", "path", "kind", "allow_upload", "enabled"}]
+        "clone_defaults": {
+            "copy_mode": "intelligent",  # intelligent | forensic
+            "verify_fs": False,
+            "rapid_delta": False,
+            "ssd_trim": True,
+            "power_action_enabled": False,
+            "power_action": "shutdown",  # shutdown | restart | sleep | hibernate
+        },
+        "backup_defaults": {
+            "compression": "medium",  # none | fast | medium | high
+            "copy_mode": "intelligent",  # intelligent | exact
+            "split_size_mb": 0,  # 0 = automatic / single file
+            "auto_verify": True,
+            "rate_limit_enabled": False,
+            "rate_limit_mbps": 500,
+            "verify_fs": False,
+            "filename_prefix": "{HOST}-{DATE}-{IMAGEID}",
+            "comments": "",
+            "retention_full_keep": 4,
+            "retention_auto_purge_gb": 5,
+            "power_action_enabled": False,
+            "power_action": "shutdown",
+        },
+        "email_settings": {
+            "enabled": False,
+            "smtp_host": "",
+            "smtp_port": 587,
+            "security": "starttls",  # starttls | ssl | none
+            "username": "",
+            "password_enc": "",  # Windows DPAPI protected token
+            "from_addr": "",
+            "to_addr": "",
+            "send_on_success": True,
+            "send_on_failure": True,
+        },
     }
 
 

@@ -25,9 +25,10 @@ _CACHE_TTL = 10.0
 _PS_SCRIPT = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 $disks = @(Get-Disk | Select-Object Number, FriendlyName, PartitionStyle, Guid, Signature, Size, LogicalSectorSize, BusType)
+$phys = @(Get-PhysicalDisk | Select-Object DeviceId, MediaType)
 $parts = @(Get-Partition | Select-Object DiskNumber, PartitionNumber, DriveLetter, Type, Size, Offset, GptType, MbrType, IsActive, IsBoot, IsSystem)
 $vols = @(Get-Volume | Select-Object DriveLetter, FileSystemLabel, FileSystem, Size, SizeRemaining, DriveType)
-@{ disks = $disks; partitions = $parts; volumes = $vols } | ConvertTo-Json -Depth 4 -Compress
+@{ disks = $disks; physical = $phys; partitions = $parts; volumes = $vols } | ConvertTo-Json -Depth 4 -Compress
 """
 
 
@@ -39,7 +40,7 @@ def _query_windows_disks() -> List[dict]:
             ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _PS_SCRIPT],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=20,
             creationflags=CREATE_NO_WINDOW,
         )
         raw = (proc.stdout or "").strip()
@@ -50,14 +51,27 @@ def _query_windows_disks() -> List[dict]:
         return []
 
     raw_disks = data.get("disks") or []
+    raw_phys = data.get("physical") or []
     raw_parts = data.get("partitions") or []
     raw_vols = data.get("volumes") or []
     if isinstance(raw_disks, dict):
         raw_disks = [raw_disks]
+    if isinstance(raw_phys, dict):
+        raw_phys = [raw_phys]
     if isinstance(raw_parts, dict):
         raw_parts = [raw_parts]
     if isinstance(raw_vols, dict):
         raw_vols = [raw_vols]
+
+    media_by_num: Dict[int, str] = {}
+    for pd in raw_phys:
+        try:
+            did = int(str(pd.get("DeviceId", "")).strip())
+            mt = str(pd.get("MediaType") or "").strip()
+            if mt:
+                media_by_num[did] = mt
+        except (TypeError, ValueError):
+            continue
 
     vol_by_letter: Dict[str, dict] = {}
     for v in raw_vols:
@@ -188,6 +202,7 @@ def _query_windows_disks() -> List[dict]:
             "name": str(d.get("FriendlyName") or f"Disk {num + 1}"),
             "partition_style": style,
             "bus_type": bus,
+            "media_type": media_by_num.get(num, "USB" if bus.upper() == "USB" else "Unspecified"),
             "is_usb": bus.upper() == "USB",
             "id_tag": id_tag,
             "sector_size": sector_size,
@@ -211,6 +226,7 @@ def _fallback_disks_from_drives() -> List[dict]:
             "name": d["name"],
             "partition_style": "Volume",
             "bus_type": "USB" if d.get("type") == "Removable" else "Fixed",
+            "media_type": "USB" if d.get("type") == "Removable" else "Unspecified",
             "is_usb": d.get("type") == "Removable",
             "id_tag": "",
             "sector_size": 512,

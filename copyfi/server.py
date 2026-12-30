@@ -9,12 +9,14 @@ import http.cookies
 import http.server
 import json
 import os
+import queue
 import re
+import socket
 import time
 import urllib.parse
 import zipfile
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .security import SessionStore, decrypt_block, gcm_available, verify_request
 from .utils import (
@@ -28,9 +30,61 @@ from .utils import (
     sanitize_relpath,
 )
 from .webdav import handle_webdav
+from .zip_stream import ZipStoredStream
 
 MAX_WALK_FILES = 500000
 MAX_ZIP_FILES = 100000
+UPLOAD_READ_SIZE = 512 * 1024  # 512 KiB sub-reads for responsive progress/pause/timeout
+FSYNC_INTERVAL_BYTES = 16 * 1024 * 1024  # fsync every 16 MiB during large streams + always on finish/pause/error
+
+
+_UI_VERSION_CACHE: Tuple[float, str] = (0.0, "")
+
+
+def _get_webdrop_ui_version() -> str:
+    """Compute a short content hash for Web Drop assets so browsers auto-reload on any update."""
+    global _UI_VERSION_CACHE
+    now = time.time()
+    if _UI_VERSION_CACHE[1] and (now - _UI_VERSION_CACHE[0]) < 2.0:
+        return _UI_VERSION_CACHE[1]
+    web_dir = get_resource_dir() / "web"
+    h = hashlib.sha256()
+    for fname in ("webdrop.html", "webdrop.css", "webdrop.js", "manifest.webmanifest"):
+        fp = web_dir / fname
+        try:
+            h.update(fname.encode("utf-8"))
+            h.update(fp.read_bytes())
+        except OSError:
+            pass
+    ver = h.hexdigest()[:12]
+    _UI_VERSION_CACHE = (now, ver)
+    return ver
+
+
+def _content_disposition(filename: str, inline: bool = False) -> str:
+    safe_orig = (filename or "file").replace("\r", " ").replace("\n", " ")
+    ascii_name = safe_orig.encode("ascii", errors="replace").decode("ascii").replace('"', "_")
+    utf8_name = urllib.parse.quote(safe_orig)
+    disp = "inline" if inline else "attachment"
+    return f'{disp}; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}'
+
+
+def _atomic_replace_retry(src: Path, dst: Path, retries: int = 10) -> None:
+    """Replace dst with src, retrying brief Windows AV/indexer PermissionErrors."""
+    delay = 0.04
+    last_exc: Optional[BaseException] = None
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            if attempt == retries - 1:
+                raise
+            time.sleep(delay)
+            delay = min(0.25, delay * 1.4)
+    if last_exc:
+        raise last_exc
 
 
 class _NonSeekableChunkedWriter:
@@ -73,21 +127,67 @@ class _NonSeekableChunkedWriter:
 class LanThreadingHTTPServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 64
 
     def __init__(self, server_address, handler_class, engine_bridge) -> None:
         self.bridge = engine_bridge
         super().__init__(server_address, handler_class)
 
     def handle_error(self, request, client_address) -> None:
-        pass
+        import sys
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError, socket.timeout)):
+            return
+        if exc is not None:
+            try:
+                self.bridge.add_log("warn", f"HTTP handler error from {client_address[0]}: {type(exc).__name__}: {exc}")
+            except Exception:
+                pass
 
 
 class LanShareHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: LanThreadingHTTPServer
 
+    def setup(self) -> None:
+        super().setup()
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+
     def log_message(self, format: str, *args) -> None:
         return
+
+    def _get_client_id(self, query: Optional[dict] = None) -> str:
+        cid = self.headers.get("X-CopyFi-Client-Id", "").strip()
+        if not cid and query and "cid" in query:
+            cid = str(query["cid"][0] or "").strip()
+        return cid[:64]
+
+    def _note_web_client(self, name: str = "", active_transfer: Optional[bool] = None, force: bool = False, reconnect: bool = False, query: Optional[dict] = None) -> None:
+        ua = self.headers.get("User-Agent", "")
+        raw_hdr_name = self.headers.get("X-CopyFi-Client", "").strip()
+        cid = self._get_client_id(query)
+        try:
+            hdr_name = urllib.parse.unquote(raw_hdr_name) if raw_hdr_name else ""
+        except Exception:
+            hdr_name = raw_hdr_name
+        if not force and not hdr_name and not cid and ua.startswith("CopyFi/"):
+            return
+        if not force and not hdr_name and not cid and ("Mozilla/" not in ua and "AppleWebKit/" not in ua):
+            return
+        try:
+            self.bridge.record_web_client(
+                self.client_address[0],
+                name=(name or hdr_name)[:64],
+                user_agent=ua,
+                active_transfer=active_transfer,
+                reconnect=reconnect,
+                client_id=cid,
+            )
+        except Exception:
+            pass
 
     @property
     def bridge(self):
@@ -103,7 +203,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header(
                 "Access-Control-Allow-Headers",
-                "Content-Type, X-CopyFi-PIN, X-CopyFi-Session, X-CopyFi-TS, X-CopyFi-Sig, X-CopyFi-Enc, X-CopyFi-Nonce, X-CopyFi-Tag, X-CopyFi-PlainLen",
+                "Content-Type, X-CopyFi-PIN, X-CopyFi-Client, X-CopyFi-Client-Id, X-CopyFi-Session, X-CopyFi-TS, X-CopyFi-Sig, X-CopyFi-Enc, X-CopyFi-Nonce, X-CopyFi-Tag, X-CopyFi-PlainLen",
             )
             self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, HEAD, DELETE, OPTIONS, PROPFIND, MKCOL, MOVE, COPY, LOCK, UNLOCK")
             if extra_headers:
@@ -114,12 +214,15 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _send_bytes(self, code: int, data: bytes, content_type: str, cache: str = "no-cache") -> None:
+    def _send_bytes(self, code: int, data: bytes, content_type: str, cache: str = "no-store, no-cache, must-revalidate, max-age=0") -> None:
         try:
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", cache)
+            if "no-store" in cache:
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Expires", "0")
             self.end_headers()
             self.wfile.write(data)
         except OSError:
@@ -201,6 +304,24 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         if not self._check_pin(query):
             return False, None, {"code": 401, "body": {"error": "PIN required", "pin_required": True}}
 
+        if cfg.get("require_web_approval") and path_only not in ("/api/info", "/api/web/events", "/api/web/approval/request", "/api/pin/verify"):
+            cid = self._get_client_id(query)
+            if not self.bridge.is_web_client_approved(cid, self.client_address[0]):
+                st = self.bridge.request_web_approval(
+                    cid,
+                    self.client_address[0],
+                    name=urllib.parse.unquote(self.headers.get("X-CopyFi-Client", "").strip()),
+                    user_agent=self.headers.get("User-Agent", ""),
+                )
+                return False, None, {
+                    "code": 403,
+                    "body": {
+                        "error": "Approval required on PC",
+                        "approval_required": True,
+                        "status": st.get("status", "pending"),
+                    },
+                }
+
         return True, None, None
 
     # ------------------------------------------------------------------
@@ -247,6 +368,33 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:
         if self._try_dav("HEAD"):
             return
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        m = re.match(r"^/api/web/inbox/([^/]+)/(file|zip)$", path)
+        if m:
+            ok, _sess, err = self._authorize("GET", path, query)
+            if not ok:
+                return self._send_json(err["code"], err["body"])
+            item = self.bridge.get_web_inbox_item(urllib.parse.unquote(m.group(1)), self.client_address[0], self._get_client_id(query))
+            if not item or item.get("kind") != "files":
+                return self._send_json(404, {"error": "Not found"})
+            if m.group(2) == "file":
+                return self._handle_web_inbox_file(item, query, head_only=True)
+            return self._handle_web_inbox_zip(item, query, head_only=True)
+        m = re.match(r"^/api/shares/([^/]+)/(file|zip)$", path)
+        if m:
+            ok, _sess, err = self._authorize("GET", path, query, required_role="browse")
+            if not ok:
+                return self._send_json(err["code"], err["body"])
+            share = self.bridge.get_share_by_id(urllib.parse.unquote(m.group(1)))
+            if not share or not share.get("enabled"):
+                return self._send_json(404, {"error": "Not found"})
+            root = Path(share["path"])
+            subpath = query.get("path", [""])[0]
+            if m.group(2) == "file":
+                return self._handle_share_file(share, root, subpath, head_only=True)
+            return self._handle_share_zip(share, root, subpath, head_only=True)
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -258,7 +406,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header(
             "Access-Control-Allow-Headers",
-            "Content-Type, X-CopyFi-PIN, X-CopyFi-Session, X-CopyFi-TS, X-CopyFi-Sig, X-CopyFi-Enc, X-CopyFi-Nonce, X-CopyFi-Tag, X-CopyFi-PlainLen",
+            "Content-Type, X-CopyFi-PIN, X-CopyFi-Client, X-CopyFi-Client-Id, X-CopyFi-Session, X-CopyFi-TS, X-CopyFi-Sig, X-CopyFi-Enc, X-CopyFi-Nonce, X-CopyFi-Tag, X-CopyFi-PlainLen",
         )
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, HEAD, DELETE, OPTIONS, PROPFIND, MKCOL, MOVE, COPY, LOCK, UNLOCK")
         self.send_header("Content-Length", "0")
@@ -277,19 +425,82 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path in ("/", "/index.html"):
+            pair_tok = query.get("pair", [""])[0]
+            if pair_tok and not self.bridge.validate_qr_token(pair_tok):
+                msg = (
+                    "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    "<title>CopyFi - QR Expired</title></head>"
+                    "<body style='font-family:Segoe UI,sans-serif;text-align:center;padding:48px 20px;background:#f4f6f9;'>"
+                    "<h2 style='color:#0f172a;'>QR Code Expired</h2>"
+                    "<p style='color:#475569;'>This dynamic QR code has refreshed. Please scan the latest QR code shown in the bottom-right corner of CopyFi on your PC.</p>"
+                    "</body></html>"
+                ).encode("utf-8")
+                try:
+                    self.send_response(403)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(msg)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(msg)
+                except OSError:
+                    pass
+                return
+            self._note_web_client(force=True, reconnect=True)
             return self._serve_web_file("webdrop.html", "text/html; charset=utf-8")
         if path == "/webdrop.css":
             return self._serve_web_file("webdrop.css", "text/css; charset=utf-8")
         if path == "/webdrop.js":
             return self._serve_web_file("webdrop.js", "application/javascript; charset=utf-8")
+        if path == "/manifest.webmanifest":
+            return self._serve_web_file("manifest.webmanifest", "application/manifest+json; charset=utf-8")
         if path == "/favicon.png":
             return self._serve_asset("copyfi.png", "image/png")
 
         if path == "/api/info":
+            self._note_web_client(query=query)
             info = self.bridge.get_public_info()
             info["pin_ok"] = self._check_pin(query)
             info["enc_supported"] = gcm_available()
+            info["disconnected"] = self.bridge.is_web_client_disconnected(self.client_address[0])
+            info["ui_version"] = _get_webdrop_ui_version()
+            sec = self.bridge.get_security_config()
+            cid = self._get_client_id(query)
+            info["require_web_approval"] = bool(sec.get("require_web_approval", False))
+            info["approved"] = self.bridge.is_web_client_approved(cid, self.client_address[0])
+            info["mdns_host"] = self.bridge.mdns.get_hostname()
+            info["mdns_url"] = self.bridge.get_mdns_url()
+            info["https_active"] = self.bridge.lan_scheme == "https"
             return self._send_json(200, info)
+
+        if path == "/api/web/events":
+            ok, _sess, err = self._authorize("GET", path, query)
+            if not ok:
+                return self._send_json(err["code"], err["body"])
+            return self._handle_web_sse(query)
+
+        if path == "/api/web/inbox":
+            ok, _sess, err = self._authorize("GET", path, query)
+            if not ok:
+                return self._send_json(err["code"], err["body"])
+            cid = self._get_client_id(query)
+            self._note_web_client(query=query)
+            items = self.bridge.list_web_inbox_for_client(self.client_address[0], cid)
+            return self._send_json(200, {"ok": True, "items": items})
+
+        m = re.match(r"^/api/web/inbox/([^/]+)/(file|zip)$", path)
+        if m:
+            ok, _sess, err = self._authorize("GET", path, query)
+            if not ok:
+                return self._send_json(err["code"], err["body"])
+            item_id = urllib.parse.unquote(m.group(1))
+            action = m.group(2)
+            cid = self._get_client_id(query)
+            item = self.bridge.get_web_inbox_item(item_id, self.client_address[0], cid)
+            if not item or item.get("kind") != "files":
+                return self._send_json(404, {"error": "Transfer item not found or expired"})
+            if action == "file":
+                return self._handle_web_inbox_file(item, query)
+            return self._handle_web_inbox_zip(item, query)
 
         m = re.match(r"^/api/handshake/status/([^/]+)$", path)
         if m:
@@ -304,15 +515,22 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(err["code"], err["body"])
             tid = urllib.parse.unquote(m.group(1))
             relpath = query.get("relpath", [""])[0]
-            expected_size = int(query.get("size", ["0"])[0] or 0)
+            try:
+                expected_size = max(0, int(query.get("size", ["0"])[0] or 0))
+            except ValueError:
+                expected_size = 0
             expected_sha = query.get("sha256", [""])[0].strip().lower()
-            res = self.bridge.get_incoming_file_offset(tid, relpath, expected_size, expected_sha=expected_sha)
+            mark_done = query.get("mark_done", ["0"])[0] == "1"
+            res = self.bridge.get_incoming_file_offset(
+                tid, relpath, expected_size, expected_sha=expected_sha, mark_done=mark_done
+            )
             return self._send_json(200 if res.get("ok") else 404, res)
 
         if path == "/api/shares":
             ok, sess, err = self._authorize("GET", path, query, required_role="browse")
             if not ok:
                 return self._send_json(err["code"], err["body"])
+            self._note_web_client()
             shares = self.bridge.get_public_shares()
             return self._send_json(200, {"shares": shares})
 
@@ -336,7 +554,8 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             if action == "walk":
                 return self._handle_share_walk(share, root, subpath)
             if action == "file":
-                return self._handle_share_file(share, root, subpath)
+                inline = query.get("inline", ["0"])[0] == "1"
+                return self._handle_share_file(share, root, subpath, inline=inline)
             if action == "zip":
                 return self._handle_share_zip(share, root, subpath)
 
@@ -362,6 +581,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             provided = str(body.get("pin") or "")
             expected = str(cfg.get("pin_code") or "")
             if hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+                self._note_web_client(name=str(body.get("sender_name") or "")[:64], force=True)
                 return self._send_json(
                     200,
                     {"ok": True},
@@ -381,6 +601,19 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._send_json(400, {"error": str(exc)})
 
+        if path == "/api/web/approval/request":
+            if not self._check_pin(query):
+                return self._send_json(401, {"error": "PIN required", "pin_required": True})
+            try:
+                body = self._read_json(64 * 1024)
+            except Exception:
+                body = {}
+            cid = self._get_client_id(query) or str(body.get("client_id") or "").strip()[:64]
+            name = str(body.get("sender_name") or "").strip()[:64]
+            self._note_web_client(name=name, force=True, query=query)
+            res = self.bridge.request_web_approval(cid, self.client_address[0], name=name, user_agent=self.headers.get("User-Agent", ""))
+            return self._send_json(200, res)
+
         ok, sess, err = self._authorize(
             "POST",
             path,
@@ -399,6 +632,8 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             text = str(body.get("text") or "")
             if not text.strip():
                 return self._send_json(400, {"error": "Empty text"})
+            if body.get("via_web"):
+                self._note_web_client(name=str(body.get("sender_name") or "")[:64], force=True)
             self.bridge.receive_clipboard({
                 "text": text[:500000],
                 "sender_name": str(body.get("sender_name") or self.client_address[0])[:64],
@@ -430,7 +665,11 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
                 "total_bytes": sum(max(0, int(f.get("size") or 0)) for f in files if isinstance(f, dict)),
                 "resume_transfer_id": str(body.get("resume_transfer_id") or ""),
             }
+            if body.get("via_web"):
+                self._note_web_client(name=offer_payload["sender_name"], active_transfer=True, force=True)
             resp = self.bridge.handle_incoming_offer(offer_payload, paired_session=sess)
+            if body.get("via_web") and not resp.get("accepted"):
+                self._note_web_client(name=offer_payload["sender_name"], active_transfer=False, force=True)
             return self._send_json(200, resp)
 
         m = re.match(r"^/api/transfer/upload/([^/]+)$", path)
@@ -449,6 +688,31 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             tid = urllib.parse.unquote(m.group(1))
             ok_p = self.bridge.pause_transfer(tid, remote_initiated=True)
             return self._send_json(200, {"ok": ok_p})
+
+        m = re.match(r"^/api/transfer/resume/([^/]+)$", path)
+        if m:
+            tid = urllib.parse.unquote(m.group(1))
+            res = self.bridge.resume_incoming_transfer(tid)
+            return self._send_json(200 if res.get("ok") else 404, res)
+
+        m = re.match(r"^/api/web/inbox/([^/]+)/decide$", path)
+        if m:
+            ok_w, _sess_w, err_w = self._authorize("POST", path, query)
+            if not ok_w:
+                return self._send_json(err_w["code"], err_w["body"])
+            try:
+                body = self._read_json(64 * 1024)
+            except Exception as exc:
+                return self._send_json(400, {"error": str(exc)})
+            item_id = urllib.parse.unquote(m.group(1))
+            cid = self._get_client_id(query)
+            res = self.bridge.decide_web_inbox_item(
+                item_id,
+                str(body.get("action") or ""),
+                client_ip=self.client_address[0],
+                client_id=cid,
+            )
+            return self._send_json(200 if res.get("ok") else 404, res)
 
         m = re.match(r"^/api/transfer/cancel/([^/]+)$", path)
         if m:
@@ -483,7 +747,18 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         fpath = get_resource_dir() / "web" / filename
         if not fpath.exists():
             return self._send_json(404, {"error": f"Missing UI file: {filename}"})
-        self._send_bytes(200, fpath.read_bytes(), content_type)
+        data = fpath.read_bytes()
+        if filename == "webdrop.html":
+            ver = _get_webdrop_ui_version()
+            html = data.decode("utf-8", errors="replace")
+            html = html.replace('href="/webdrop.css"', f'href="/webdrop.css?v={ver}"')
+            html = html.replace('href="/manifest.webmanifest"', f'href="/manifest.webmanifest?v={ver}"')
+            html = html.replace(
+                '<script src="/webdrop.js"></script>',
+                f'<script>window.__COPYFI_UI_VER__="{ver}";</script>\n  <script src="/webdrop.js?v={ver}"></script>',
+            )
+            data = html.encode("utf-8")
+        self._send_bytes(200, data, content_type, cache="no-store, no-cache, must-revalidate, max-age=0")
 
     def _serve_asset(self, filename: str, content_type: str) -> None:
         res_dir = get_resource_dir()
@@ -614,7 +889,13 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             "total_bytes": sum(f["size"] for f in files),
         })
 
-    def _serve_file_path(self, target: Path, head_only: bool = False) -> None:
+    def _serve_file_path(
+        self,
+        target: Path,
+        head_only: bool = False,
+        inline: bool = False,
+        progress_cb: Optional[Callable[[int, bool], None]] = None,
+    ) -> None:
         try:
             file_size = target.stat().st_size
         except OSError as exc:
@@ -644,20 +925,39 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
                 status = 206
 
         length = max(0, end - start + 1) if file_size > 0 else 0
-        ascii_name = target.name.encode("ascii", errors="replace").decode("ascii").replace('"', "_")
-        utf8_name = urllib.parse.quote(target.name)
         ctype = guess_mime(target.name)
+        is_full_download = (status == 200) or (start == 0 and end == file_size - 1)
+        etag = ""
+        if inline:
+            try:
+                st_m = target.stat()
+                etag = f'"{st_m.st_size}-{int(st_m.st_mtime)}"'
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            except OSError:
+                pass
 
         try:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Disposition", f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}")
+            self.send_header("Content-Disposition", _content_disposition(target.name, inline=inline))
+            if etag:
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "private, max-age=3600")
             if status == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.end_headers()
-            if head_only or length == 0:
+            if head_only:
+                return
+            if length == 0:
+                if progress_cb and not inline:
+                    progress_cb(0, True)
                 return
             with target.open("rb") as f:
                 if start > 0:
@@ -669,55 +969,228 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     rem -= len(chunk)
+                    if progress_cb and not inline:
+                        progress_cb(len(chunk), False)
+            if progress_cb and not inline and rem == 0 and is_full_download:
+                progress_cb(0, True)
         except OSError:
             pass
 
-    def _handle_share_file(self, share: dict, root: Path, subpath: str) -> None:
+    def _serve_zip_stream(
+        self,
+        items: List[Tuple[Path, str]],
+        zip_name: str,
+        head_only: bool = False,
+        on_progress: Optional[Callable[[int, Optional[str], bool], None]] = None,
+    ) -> None:
+        zs = ZipStoredStream(items)
+        total = zs.total_size
+        start = 0
+        end = total - 1
+        status = 200
+        range_hdr = self.headers.get("Range")
+        if range_hdr and total > 0:
+            m = re.match(r"bytes=(\d*)-(\d*)", range_hdr.strip())
+            if m:
+                s_str, e_str = m.group(1), m.group(2)
+                if s_str:
+                    start = int(s_str)
+                    end = int(e_str) if e_str else total - 1
+                elif e_str:
+                    length_req = int(e_str)
+                    start = max(0, total - length_req)
+                if start >= total or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, total - 1)
+                status = 206
+        length = max(0, end - start + 1) if total > 0 else 0
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Disposition", _content_disposition(zip_name, inline=False))
+            self.send_header("Cache-Control", "no-store")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            self.end_headers()
+            if head_only or length == 0:
+                return
+            for chunk in zs.iter_range(start, end, on_progress=on_progress):
+                self.wfile.write(chunk)
+        except OSError:
+            pass
+
+    def _handle_share_file(self, share: dict, root: Path, subpath: str, inline: bool = False, head_only: bool = False) -> None:
         target = self._resolve_share_target(share, root, subpath)
         if target is None or not target.exists() or not target.is_file():
             return self._send_json(404, {"error": "File not found"})
-        self._serve_file_path(target, head_only=False)
+        self._serve_file_path(target, head_only=head_only, inline=inline)
 
-    def _handle_share_zip(self, share: dict, root: Path, subpath: str) -> None:
+    def _handle_share_zip(self, share: dict, root: Path, subpath: str, head_only: bool = False) -> None:
         target = self._resolve_share_target(share, root, subpath)
         if target is None or not target.exists():
             return self._send_json(404, {"error": "Path not found"})
 
         zip_base = sanitize_filename(target.name or share["name"], "CopyFi_Share")
         zip_name = f"{zip_base}.zip"
-        utf8_name = urllib.parse.quote(zip_name)
+        items: List[Tuple[Path, str]] = []
+        if target.is_file():
+            items.append((target, target.name))
+        else:
+            base_str = str(target)
+            for dirpath, _dirnames, filenames in os.walk(base_str, onerror=lambda _e: None):
+                for fname in filenames:
+                    if len(items) >= MAX_ZIP_FILES:
+                        break
+                    full = Path(os.path.join(dirpath, fname))
+                    if not is_within_root(root, full):
+                        continue
+                    rel = os.path.relpath(str(full), base_str).replace("\\", "/")
+                    items.append((full, f"{zip_base}/{rel}"))
+                if len(items) >= MAX_ZIP_FILES:
+                    break
+        self._serve_zip_stream(items, zip_name, head_only=head_only)
+
+    # ------------------------------------------------------------------
+    # Web Drop Live SSE & PC -> Phone Inbox Streaming
+    # ------------------------------------------------------------------
+
+    def _handle_web_sse(self, query: dict) -> None:
+        client_ip = self.client_address[0]
+        client_id = self._get_client_id(query)
+        if self.bridge.is_web_client_disconnected(client_ip):
+            return self._send_json(403, {"error": "Disconnected by PC"})
+        self._note_web_client(query=query)
+        q = self.bridge.web_events.subscribe()
         try:
             self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Transfer-Encoding", "chunked")
-            self.send_header("Content-Disposition", f"attachment; filename=\"{zip_name}\"; filename*=UTF-8''{utf8_name}")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
-            writer = _NonSeekableChunkedWriter(self.wfile)
-            with zipfile.ZipFile(writer, mode="w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-                if target.is_file():
-                    zf.write(str(target), arcname=target.name)
-                else:
-                    count = 0
-                    base_str = str(target)
-                    for dirpath, dirnames, filenames in os.walk(base_str, onerror=lambda _e: None):
-                        for fname in filenames:
-                            if count >= MAX_ZIP_FILES:
-                                break
-                            full = os.path.join(dirpath, fname)
-                            if not is_within_root(root, Path(full)):
-                                continue
-                            rel = os.path.relpath(full, base_str).replace("\\", "/")
-                            try:
-                                zf.write(full, arcname=f"{zip_base}/{rel}")
-                                count += 1
-                            except OSError:
-                                continue
-                        if count >= MAX_ZIP_FILES:
-                            break
-            writer.finish()
+            inbox_items = self.bridge.list_web_inbox_for_client(client_ip, client_id) if self.bridge.is_web_client_approved(client_id, client_ip) else []
+            hello = json.dumps(
+                {
+                    "ok": True,
+                    "inbox_count": len(inbox_items),
+                    "ui_version": _get_webdrop_ui_version(),
+                    "approved": self.bridge.is_web_client_approved(client_id, client_ip),
+                },
+                separators=(",", ":"),
+            )
+            self.wfile.write(f"event: hello\ndata: {hello}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+            while True:
+                try:
+                    msg_obj = q.get(timeout=15.0)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                ev = msg_obj["event"]
+                data = msg_obj.get("data") or {}
+                tip = str(data.get("target_ip") or "*")
+                tcid = str(data.get("target_client_id") or "")
+                matches = (tip == "*" and not tcid) or (tcid and client_id and tcid == client_id) or (tip == client_ip)
+                if not matches:
+                    continue
+                if ev in ("inbox_item", "inbox_updated", "shares_updated") and not self.bridge.is_web_client_approved(client_id, client_ip):
+                    continue
+                payload = json.dumps(data, separators=(",", ":"))
+                self.wfile.write(f"event: {ev}\ndata: {payload}\n\n".encode("utf-8"))
+                self.wfile.flush()
+                if ev == "disconnected":
+                    break
         except OSError:
             pass
+        finally:
+            self.bridge.web_events.unsubscribe(q)
+
+    def _handle_web_inbox_file(self, item: dict, query: dict, head_only: bool = False) -> None:
+        raw_rel = query.get("rel", [""])[0]
+        rel = sanitize_relpath(raw_rel)
+        inline = query.get("inline", ["0"])[0] == "1"
+        matched = None
+        for f in item.get("files") or []:
+            if f.get("rel_path") == rel:
+                matched = f
+                break
+        if not matched:
+            return self._send_json(404, {"error": "File not found in this transfer"})
+        target = Path(matched["abs_path"])
+        if not target.exists() or not target.is_file():
+            return self._send_json(404, {"error": "Source file is no longer available on PC"})
+        item_id = item["id"]
+        client_ip = self.client_address[0]
+
+        def _on_prog(delta: int, completed: bool) -> None:
+            self.bridge.record_web_inbox_progress(
+                item_id,
+                bytes_delta=delta,
+                current_file=matched.get("name", rel),
+                file_completed_rel=rel if completed else "",
+                client_ip=client_ip,
+            )
+
+        self._serve_file_path(target, head_only=head_only, inline=inline, progress_cb=_on_prog)
+
+    def _handle_web_inbox_zip(self, item: dict, query: dict, head_only: bool = False) -> None:
+        sub_prefix = (query.get("path", [""])[0] or "").replace("\\", "/").strip("/")
+        files = item.get("files") or []
+        if sub_prefix:
+            prefix_slash = sub_prefix + "/"
+            selected = [f for f in files if f.get("rel_path", "").startswith(prefix_slash) or f.get("rel_path") == sub_prefix]
+            zip_base = sanitize_filename(sub_prefix.rsplit("/", 1)[-1], "CopyFi_Folder")
+        else:
+            selected = list(files)
+            groups = item.get("groups") or []
+            if len(groups) == 1:
+                zip_base = sanitize_filename(groups[0].get("root") or "CopyFi_Files", "CopyFi_Files")
+            else:
+                zip_base = sanitize_filename(f"CopyFi_{item.get('sender_name', 'PC')}", "CopyFi_Files")
+        if not selected:
+            return self._send_json(404, {"error": "No matching files found for ZIP"})
+
+        zip_name = f"{zip_base}.zip"
+        item_id = item["id"]
+        client_ip = self.client_address[0]
+        zip_items: List[Tuple[Path, str]] = []
+        arc_to_rel: Dict[str, str] = {}
+        for f in selected[:MAX_ZIP_FILES]:
+            src = Path(f["abs_path"])
+            if not src.exists() or not src.is_file():
+                continue
+            rel = f.get("rel_path") or src.name
+            if sub_prefix and rel.startswith(sub_prefix + "/"):
+                arc = f"{zip_base}/{rel[len(sub_prefix) + 1:]}"
+            elif len(item.get("groups") or []) == 1 and not sub_prefix:
+                arc = rel
+            else:
+                arc = f"{zip_base}/{rel}"
+            zip_items.append((src, arc))
+            arc_to_rel[arc] = rel
+
+        def _on_zip_prog(delta: int, completed_arc: Optional[str], is_full_end: bool) -> None:
+            rel_done = ""
+            if completed_arc and not sub_prefix:
+                rel_done = arc_to_rel.get(completed_arc, "")
+            self.bridge.record_web_inbox_progress(
+                item_id,
+                bytes_delta=delta,
+                current_file=completed_arc or zip_name,
+                file_completed_rel=rel_done,
+                zip_completed=bool(is_full_end and not sub_prefix),
+                client_ip=client_ip,
+            )
+
+        self._serve_zip_stream(zip_items, zip_name, head_only=head_only, on_progress=_on_zip_prog)
 
     # ------------------------------------------------------------------
     # Resumable, AES-256-GCM-capable Block Upload
@@ -726,159 +1199,256 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
     def _handle_transfer_upload(self, transfer_id: str, query: dict, sess: Optional[dict]) -> None:
         session = self.bridge.get_or_restore_incoming_session(transfer_id)
         if session is None:
+            self.close_connection = True
             return self._send_json(404, {"error": "Transfer session not found or expired"})
 
         cancel_ev = session["cancel_ev"]
         pause_ev = session["pause_ev"]
         if cancel_ev.is_set():
+            self.close_connection = True
             return self._send_json(409, {"error": "Transfer cancelled"})
         if pause_ev.is_set():
+            self.close_connection = True
             return self._send_json(423, {"error": "Transfer paused"})
 
         relpath = sanitize_relpath(query.get("relpath", ["file"])[0])
         expected_sha = query.get("sha256", [""])[0].strip().lower()
-        total_file_size = int(query.get("size", ["0"])[0] or 0)
-        offset = max(0, int(query.get("offset", ["0"])[0] or 0))
+        try:
+            total_file_size = max(0, int(query.get("size", ["0"])[0] or 0))
+            offset = max(0, int(query.get("offset", ["0"])[0] or 0))
+        except ValueError:
+            self.close_connection = True
+            return self._send_json(400, {"error": "Invalid size or offset parameter"})
         finalize = query.get("final", ["1"])[0] == "1"
+
+        te = self.headers.get("Transfer-Encoding", "").lower()
+        if "chunked" in te:
+            self.close_connection = True
+            return self._send_json(411, {"error": "Chunked transfer encoding is not supported; send Content-Length"})
 
         try:
             content_len = int(self.headers.get("Content-Length") or "0")
         except ValueError:
+            self.close_connection = True
             return self._send_json(400, {"error": "Invalid Content-Length"})
         if content_len < 0:
+            self.close_connection = True
             return self._send_json(400, {"error": "Invalid Content-Length"})
+
+        if session.get("transport") == "web" or self.headers.get("X-CopyFi-Client"):
+            self._note_web_client(active_transfer=True)
 
         dest_dir = self.bridge.resolve_incoming_dest(transfer_id, relpath) or Path(session["dest_dir"])
         conflict_policy = session["conflict_policy"]
         try:
             target, action = resolve_destination_path(dest_dir, relpath, conflict_policy)
         except ValueError as exc:
+            self.close_connection = True
             return self._send_json(400, {"error": str(exc)})
 
-        # Merge (no duplicates): skip uploading if an identical file is already present on disk
-        if action == "write" and target is not None and conflict_policy in ("merge", "resume") and offset == 0 and finalize and file_matches_existing(target, total_file_size, expected_sha):
-            rem = content_len
-            while rem > 0:
-                chunk = self.rfile.read(min(CHUNK_SIZE, rem))
-                if not chunk:
-                    break
-                rem -= len(chunk)
+        try:
+            self.connection.settimeout(60.0)
+        except OSError:
+            pass
+
+        def _drain_body(remaining: int) -> bool:
+            try:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(UPLOAD_READ_SIZE, remaining))
+                    if not chunk:
+                        return False
+                    remaining -= len(chunk)
+                return True
+            except (OSError, TimeoutError, socket.timeout):
+                return False
+
+        # Merge (no duplicates): skip writing if an identical file is already present on disk
+        if (
+            action == "write"
+            and target is not None
+            and conflict_policy in ("merge", "resume")
+            and offset == 0
+            and finalize
+            and file_matches_existing(target, total_file_size, expected_sha)
+        ):
+            if not _drain_body(content_len):
+                self.close_connection = True
+                return self._send_json(400, {"error": "Stream interrupted"})
             self.bridge.record_incoming_file_done(transfer_id, relpath, str(target), total_file_size)
             return self._send_json(200, {"ok": True, "completed": True, "deduplicated": True, "offset": total_file_size})
 
         if action == "skip" or target is None:
-            rem = content_len
-            while rem > 0:
-                chunk = self.rfile.read(min(CHUNK_SIZE, rem))
-                if not chunk:
-                    break
-                rem -= len(chunk)
+            if not _drain_body(content_len):
+                self.close_connection = True
+                return self._send_json(400, {"error": "Stream interrupted"})
             self.bridge.record_incoming_file_done(transfer_id, relpath, None, total_file_size)
             return self._send_json(200, {"ok": True, "skipped": True})
 
         part = target.with_name(target.name + ".copyfi.part")
         enc_mode = self.headers.get("X-CopyFi-Enc", "").lower()
 
-        if enc_mode == "aes256-gcm":
-            # Read full encrypted block (max ~4 MiB) and decrypt+verify tag
-            if not sess:
-                return self._send_json(401, {"error": "Encrypted block requires authenticated handshake session"})
-            nonce_hex = self.headers.get("X-CopyFi-Nonce", "")
-            tag_hex = self.headers.get("X-CopyFi-Tag", "")
-            if content_len > 16 * 1024 * 1024:
-                return self._send_json(400, {"error": "Encrypted block too large"})
-            ct = b""
-            rem = content_len
-            buf = bytearray()
-            while rem > 0:
-                if cancel_ev.is_set() or pause_ev.is_set():
-                    break
-                chunk = self.rfile.read(min(CHUNK_SIZE, rem))
-                if not chunk:
-                    return self._send_json(400, {"error": "Truncated encrypted block"})
-                buf.extend(chunk)
-                rem -= len(chunk)
-            if cancel_ev.is_set():
-                return self._send_json(409, {"error": "Cancelled"})
-            if pause_ev.is_set():
-                return self._send_json(423, {"error": "Paused"})
-            ct = bytes(buf)
-            enc_key, _ = SessionStore.get_keys(sess)
-            aad = f"{transfer_id}|{relpath}|{offset}".encode("utf-8")
-            try:
-                plain = decrypt_block(enc_key, nonce_hex, tag_hex, ct, aad=aad)
-            except ValueError as exc:
-                return self._send_json(422, {"error": str(exc)})
+        try:
+            if enc_mode == "aes256-gcm":
+                # Read full encrypted block (max ~4 MiB) and decrypt+verify tag
+                if not sess:
+                    self.close_connection = True
+                    return self._send_json(401, {"error": "Encrypted block requires authenticated handshake session"})
+                nonce_hex = self.headers.get("X-CopyFi-Nonce", "")
+                tag_hex = self.headers.get("X-CopyFi-Tag", "")
+                if content_len > 16 * 1024 * 1024:
+                    self.close_connection = True
+                    return self._send_json(400, {"error": "Encrypted block too large"})
+                rem = content_len
+                buf = bytearray()
+                while rem > 0:
+                    if cancel_ev.is_set() or pause_ev.is_set():
+                        break
+                    chunk = self.rfile.read(min(UPLOAD_READ_SIZE, rem))
+                    if not chunk:
+                        self.close_connection = True
+                        return self._send_json(400, {"error": "Truncated encrypted block"})
+                    buf.extend(chunk)
+                    rem -= len(chunk)
+                if cancel_ev.is_set():
+                    self.close_connection = True
+                    return self._send_json(409, {"error": "Cancelled"})
+                if pause_ev.is_set():
+                    self.close_connection = True
+                    return self._send_json(423, {"error": "Paused"})
+                ct = bytes(buf)
+                enc_key, _ = SessionStore.get_keys(sess)
+                aad = f"{transfer_id}|{relpath}|{offset}".encode("utf-8")
+                try:
+                    plain = decrypt_block(enc_key, nonce_hex, tag_hex, ct, aad=aad)
+                except ValueError as exc:
+                    return self._send_json(422, {"error": str(exc)})
 
-            target.parent.mkdir(parents=True, exist_ok=True)
-            mode = "r+b" if part.exists() else "wb"
-            with part.open(mode) as out:
-                out.seek(offset)
-                out.write(plain)
-                out.flush()
-                os.fsync(out.fileno())
-            new_size = part.stat().st_size
-            self.bridge.record_incoming_progress(transfer_id, relpath, len(plain), file_bytes=new_size)
-        else:
-            # Plain streaming write (supports resume offset for Web Drop or unencrypted LAN)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            mode = "r+b" if (offset > 0 and part.exists()) else "wb"
-            hasher = hashlib.sha256() if (expected_sha and offset == 0 and finalize) else None
-            rem = content_len
-            written = 0
-            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if offset > 0:
+                    actual = part.stat().st_size if part.exists() else 0
+                    if actual < offset:
+                        self.close_connection = True
+                        return self._send_json(409, {"error": "Offset mismatch", "offset": actual})
+                mode = "r+b" if (offset > 0 and part.exists()) else "wb"
                 with part.open(mode) as out:
                     if offset > 0:
                         out.seek(offset)
+                    out.write(plain)
+                    if finalize and total_file_size > 0 and (offset + len(plain)) == total_file_size:
+                        out.truncate(total_file_size)
+                    out.flush()
+                    os.fsync(out.fileno())
+                new_size = part.stat().st_size
+                self.bridge.record_incoming_progress(transfer_id, relpath, len(plain), file_bytes=new_size)
+            else:
+                # Plain streaming write (supports sequential resume & parallel=1 out-of-order chunks)
+                parallel_mode = query.get("parallel", ["0"])[0] == "1"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not parallel_mode and offset > 0:
+                    actual = part.stat().st_size if part.exists() else 0
+                    if actual < offset:
+                        self.close_connection = True
+                        return self._send_json(409, {"error": "Offset mismatch", "offset": actual})
+                file_lock = session["lock"] if parallel_mode else None
+                if parallel_mode:
+                    with file_lock:
+                        if not part.exists():
+                            part.touch()
+                    mode = "r+b"
+                else:
+                    mode = "r+b" if (offset > 0 and part.exists()) else "wb"
+                hasher = hashlib.sha256() if (expected_sha and offset == 0 and finalize and not parallel_mode) else None
+                rem = content_len
+                written = 0
+                since_sync = 0
+                with part.open(mode) as out:
+                    if offset > 0 or parallel_mode:
+                        out.seek(offset)
                     while rem > 0:
                         if cancel_ev.is_set():
-                            # Explicit cancel leaves cleanup to cancel_transfer(delete_parts=...)
+                            self.close_connection = True
                             return self._send_json(409, {"error": "Cancelled"})
                         if pause_ev.is_set():
                             out.flush()
                             os.fsync(out.fileno())
                             self.bridge.record_incoming_progress(transfer_id, relpath, 0, file_bytes=offset + written, force_flush=True)
+                            self.close_connection = True
                             return self._send_json(423, {"error": "Paused", "offset": offset + written})
-                        chunk = self.rfile.read(min(CHUNK_SIZE, rem))
+                        try:
+                            chunk = self.rfile.read(min(UPLOAD_READ_SIZE, rem))
+                        except (OSError, TimeoutError, socket.timeout):
+                            out.flush()
+                            os.fsync(out.fileno())
+                            self.bridge.record_incoming_progress(transfer_id, relpath, 0, file_bytes=offset + written, force_flush=True)
+                            self.close_connection = True
+                            return self._send_json(400, {"error": "Stream interrupted", "offset": offset + written})
                         if not chunk:
                             out.flush()
                             os.fsync(out.fileno())
                             self.bridge.record_incoming_progress(transfer_id, relpath, 0, file_bytes=offset + written, force_flush=True)
+                            self.close_connection = True
                             return self._send_json(400, {"error": "Stream interrupted", "offset": offset + written})
                         out.write(chunk)
                         if hasher:
                             hasher.update(chunk)
                         rem -= len(chunk)
                         written += len(chunk)
-                        self.bridge.record_incoming_progress(transfer_id, relpath, len(chunk), file_bytes=offset + written)
+                        since_sync += len(chunk)
+                        if since_sync >= FSYNC_INTERVAL_BYTES:
+                            out.flush()
+                            os.fsync(out.fileno())
+                            since_sync = 0
+                        if not parallel_mode:
+                            self.bridge.record_incoming_progress(transfer_id, relpath, len(chunk), file_bytes=offset + written)
+                    if not parallel_mode and finalize and total_file_size > 0 and (offset + written) == total_file_size:
+                        out.truncate(total_file_size)
                     out.flush()
-                    os.fsync(out.fileno())
+                    if finalize or offset == 0 or since_sync > 0:
+                        os.fsync(out.fileno())
                 if hasher and hasher.hexdigest().lower() != expected_sha:
                     part.unlink(missing_ok=True)
                     return self._send_json(422, {"error": f"Checksum mismatch for {relpath}"})
+                if parallel_mode:
+                    contig, covered, range_done = self.bridge.record_incoming_range(
+                        transfer_id, relpath, offset, offset + written, total_file_size
+                    )
+                    if range_done:
+                        with file_lock:
+                            if part.exists():
+                                if total_file_size > 0 and part.stat().st_size > total_file_size:
+                                    with part.open("r+b") as tf:
+                                        tf.truncate(total_file_size)
+                                _atomic_replace_retry(part, target)
+                        self.bridge.record_incoming_file_done(transfer_id, relpath, str(target), total_file_size)
+                        return self._send_json(200, {"ok": True, "completed": True, "offset": total_file_size, "covered": covered, "saved_as": target.name})
+                    return self._send_json(200, {"ok": True, "completed": False, "offset": contig, "covered": covered})
                 new_size = part.stat().st_size
-            except Exception as exc:
-                # Preserve .copyfi.part on I/O or network failure so it can be resumed!
-                return self._send_json(500, {"error": str(exc)})
 
-        if finalize and (total_file_size == 0 or new_size >= total_file_size):
-            # If resume with expected_sha across multiple blocks, compute final SHA-256 now
-            if expected_sha and (enc_mode == "aes256-gcm" or offset > 0):
-                h = hashlib.sha256()
-                with part.open("rb") as rf:
-                    while True:
-                        blk = rf.read(CHUNK_SIZE)
-                        if not blk:
-                            break
-                        h.update(blk)
-                if h.hexdigest().lower() != expected_sha:
-                    part.unlink(missing_ok=True)
-                    return self._send_json(422, {"error": f"Final SHA-256 mismatch for {relpath}"})
-            os.replace(part, target)
-            self.bridge.record_incoming_file_done(transfer_id, relpath, str(target), new_size)
-            return self._send_json(200, {"ok": True, "completed": True, "offset": new_size, "saved_as": target.name})
+            if finalize and (total_file_size == 0 or new_size >= total_file_size):
+                if total_file_size > 0 and new_size > total_file_size:
+                    self.close_connection = True
+                    return self._send_json(409, {"error": "Partial file larger than expected", "offset": 0})
+                # If resume with expected_sha across multiple blocks, compute final SHA-256 now
+                if expected_sha and (enc_mode == "aes256-gcm" or offset > 0):
+                    h = hashlib.sha256()
+                    with part.open("rb") as rf:
+                        while True:
+                            blk = rf.read(CHUNK_SIZE)
+                            if not blk:
+                                break
+                            h.update(blk)
+                    if h.hexdigest().lower() != expected_sha:
+                        part.unlink(missing_ok=True)
+                        return self._send_json(422, {"error": f"Final SHA-256 mismatch for {relpath}"})
+                _atomic_replace_retry(part, target)
+                self.bridge.record_incoming_file_done(transfer_id, relpath, str(target), new_size)
+                return self._send_json(200, {"ok": True, "completed": True, "offset": new_size, "saved_as": target.name})
 
-        return self._send_json(200, {"ok": True, "completed": False, "offset": new_size})
+            return self._send_json(200, {"ok": True, "completed": False, "offset": new_size})
+        except Exception as exc:
+            # Preserve .copyfi.part on I/O, AV lock, or network failure so it can be resumed cleanly!
+            self.close_connection = True
+            return self._send_json(500, {"error": str(exc)})
 
     def _share_access(self, share: dict) -> str:
         acc = str(share.get("access") or "")
@@ -897,34 +1467,46 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             return self._send_json(400, {"error": "Target share is not a writable folder"})
 
         subpath = query.get("path", [""])[0]
-        filename = sanitize_filename(query.get("name", ["upload.bin"])[0], "upload.bin")
+        raw_rel = query.get("relpath", [""])[0].strip()
         dest_folder = self._resolve_share_target(share, root, subpath)
         if dest_folder is None or not dest_folder.is_dir():
             return self._send_json(400, {"error": "Invalid target folder"})
+
+        if raw_rel:
+            upload_rel = sanitize_relpath(raw_rel)
+        else:
+            upload_rel = sanitize_filename(query.get("name", ["upload.bin"])[0], "upload.bin")
 
         try:
             content_len = int(self.headers.get("Content-Length") or "0")
         except ValueError:
             return self._send_json(400, {"error": "Invalid Content-Length"})
 
-        target, _ = resolve_destination_path(dest_folder, filename, "rename")
+        try:
+            target, _ = resolve_destination_path(dest_folder, upload_rel, "rename")
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
         assert target is not None
+        if not is_within_root(root, target):
+            return self._send_json(403, {"error": "Forbidden path"})
+        target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_name(target.name + ".copyfi.part")
         rem = content_len
         try:
             with part.open("wb") as out:
                 while rem > 0:
-                    chunk = self.rfile.read(min(CHUNK_SIZE, rem))
+                    chunk = self.rfile.read(min(UPLOAD_READ_SIZE, rem))
                     if not chunk:
                         raise ConnectionError("Stream interrupted")
                     out.write(chunk)
                     rem -= len(chunk)
                 out.flush()
                 os.fsync(out.fileno())
-            os.replace(part, target)
-            self.bridge.notify_toast("success", f"File uploaded to {share['name']}: {target.name}")
-            return self._send_json(200, {"ok": True, "saved_as": target.name})
+            _atomic_replace_retry(part, target)
+            self.bridge.notify_toast("success", f"File uploaded to {share['name']}: {upload_rel}")
+            return self._send_json(200, {"ok": True, "saved_as": target.name, "rel_path": upload_rel})
         except Exception as exc:
+            self.close_connection = True
             return self._send_json(500, {"error": str(exc)})
 
     def _handle_share_mkdir(self, share_id: str) -> None:

@@ -23,6 +23,17 @@ from .bluetooth_transport import (
 )
 from .disks import list_physical_disks
 from .discovery import DiscoveryService
+from .email_alerts import normalize_email_settings, public_email_settings, send_email_async
+from .imager import ImageManager, normalize_backup_options
+from .mdns import MdnsResponder
+from .system_tools import is_admin
+from .tls import create_server_ssl_context, ensure_local_tls_cert
+from .web_store import (
+    load_known_web_clients,
+    load_web_inbox,
+    save_known_web_clients,
+    save_web_inbox,
+)
 from .jobs import JobStore, RESUMABLE_STATUSES
 from .protocol import (
     browse_remote_share,
@@ -101,12 +112,14 @@ class CopyFiEngine:
         self.sessions = SessionStore(self.data_dir / "sessions.json")
         self.jobs = JobStore(self.data_dir / "jobs.json")
         self.events = EventHub()
+        self.web_events = EventHub()
 
         self._lock = threading.RLock()
         self._history: List[dict] = self._load_history()
         self._clipboard_items: List[dict] = []
         self._log_items: List[dict] = []
         self._active_session_id: str = ""
+        self._last_receive_dir: str = ""
         self._desktop_notifier = None
         self._exit_handler = None
         self._shares_rev = 1
@@ -116,16 +129,39 @@ class CopyFiEngine:
         self._pending_offers: Dict[str, dict] = {}
         self._pending_handshakes: Dict[str, dict] = {}
         self._incoming_sessions: Dict[str, dict] = {}
+        self._web_clients: Dict[str, dict] = {}
+        self._web_inbox_path = self.data_dir / "web_inbox.json"
+        self._web_clients_path = self.data_dir / "web_clients.json"
+        self._known_web_clients: Dict[str, dict] = load_known_web_clients(self._web_clients_path)
+        self._web_inbox: Dict[str, dict] = load_web_inbox(self._web_inbox_path)
+        self._pending_web_approvals: Dict[str, dict] = {}
+        self._web_inbox_transfer_map: Dict[str, str] = {
+            item["transfer_id"]: iid
+            for iid, item in self._web_inbox.items()
+            if item.get("transfer_id") and item.get("status") not in ("completed", "cancelled", "declined")
+        }
+        self._disconnected_web_ips: Dict[str, float] = {}
+        self._qr_token: str = ""
+        self._qr_token_expires: float = 0.0
+        self._qr_valid_tokens: Dict[str, float] = {}
 
         self.lan_server: Optional[LanThreadingHTTPServer] = None
         self.lan_server_error: str = ""
+        self.lan_scheme: str = "http"
+        self.lan_tls_note: str = ""
         self.actual_share_port: int = int(self.config.get("share_port", 38526))
+
+        self.mdns = MdnsResponder(
+            get_name=lambda: str(self.config.get("device_name") or "copyfi"),
+            get_ip=lambda: get_primary_ip(str(self.config.get("bind_interface", "auto"))),
+        )
 
         self.discovery = DiscoveryService(
             get_self_info=self.get_public_info,
             discovery_port=int(self.config.get("discovery_port", 38525)),
             on_change=lambda peers: self.events.publish("peers", {"peers": peers}),
             on_peer_shares_change=lambda peer: self.events.publish("peer_shares_changed", peer),
+            on_lan_change=lambda _devs: self._publish_lan_devices(),
             bind_interface=str(self.config.get("bind_interface", "auto")),
         )
 
@@ -138,6 +174,13 @@ class CopyFiEngine:
             preferred_channel=int(self.config.get("bluetooth_channel", 0)),
         )
 
+        self.imager = ImageManager(
+            data_dir=self.data_dir,
+            get_host=lambda: str(self.config.get("device_name") or "PC"),
+            on_event=self._on_image_event,
+            on_notify=self.notify_toast,
+        )
+
         self._started = False
 
     def reinit_storage(self, data_dir: Path) -> None:
@@ -148,6 +191,16 @@ class CopyFiEngine:
         self.history_path = self.data_dir / "history.json"
         self.sessions = SessionStore(self.data_dir / "sessions.json")
         self.jobs = JobStore(self.data_dir / "jobs.json")
+        self._web_inbox_path = self.data_dir / "web_inbox.json"
+        self._web_clients_path = self.data_dir / "web_clients.json"
+        self._known_web_clients = load_known_web_clients(self._web_clients_path)
+        self._web_inbox = load_web_inbox(self._web_inbox_path)
+        self._web_inbox_transfer_map = {
+            item["transfer_id"]: iid
+            for iid, item in self._web_inbox.items()
+            if item.get("transfer_id") and item.get("status") not in ("completed", "cancelled", "declined")
+        }
+        self.imager.rebind(self.data_dir)
         self._history = self._load_history()
 
     # ------------------------------------------------------------------
@@ -160,8 +213,11 @@ class CopyFiEngine:
         self._started = True
         self.discovery.discovery_port = int(self.config.get("discovery_port", 38525))
         self._start_lan_server(int(self.config.get("share_port", 38526)))
+        if self.config.get("mdns_enabled", True):
+            self.mdns.start()
         self.discovery.start()
         self.bluetooth.start(enabled=bool(self.config.get("bluetooth_enabled", True)))
+        self.imager.start()
         interrupted = self.jobs.list_resumable()
         if interrupted:
             self.notify_toast("info", f"{len(interrupted)} paused/interrupted transfer(s) ready to resume")
@@ -178,6 +234,8 @@ class CopyFiEngine:
         for pending in list(self._pending_offers.values()):
             pending["decision"] = {"accepted": False}
             pending["event"].set()
+        self.mdns.stop()
+        self.imager.stop()
         self.discovery.stop()
         self.bluetooth.stop()
         self._stop_lan_server()
@@ -185,9 +243,25 @@ class CopyFiEngine:
     def _start_lan_server(self, port: int) -> None:
         self._stop_lan_server()
         self.lan_server_error = ""
+        self.lan_scheme = "http"
+        self.lan_tls_note = ""
         for p in [port, port + 1, port + 2, 0]:
             try:
                 srv = LanThreadingHTTPServer(("0.0.0.0", p), LanShareHandler, self)
+                if self.config.get("https_enabled", False):
+                    ip = get_primary_ip(str(self.config.get("bind_interface", "auto")))
+                    cert, key, note = ensure_local_tls_cert(self.data_dir, str(self.config.get("device_name") or "CopyFi"), ip)
+                    self.lan_tls_note = note
+                    if cert and key:
+                        try:
+                            ctx = create_server_ssl_context(cert, key)
+                            srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+                            self.lan_scheme = "https"
+                        except Exception as exc:
+                            self.lan_tls_note = f"TLS setup failed ({exc}); running HTTP."
+                            self.add_log("error", self.lan_tls_note)
+                    else:
+                        self.add_log("info", note)
                 self.lan_server = srv
                 self.actual_share_port = srv.server_address[1]
                 threading.Thread(target=srv.serve_forever, name="copyfi-lan-http", daemon=True).start()
@@ -262,23 +336,72 @@ class CopyFiEngine:
         return {
             "require_pin": bool(self.config.get("require_pin", False)),
             "require_handshake": bool(self.config.get("require_handshake", True)),
+            "require_web_approval": bool(self.config.get("require_web_approval", False)),
             "encrypt_transfers": bool(self.config.get("encrypt_transfers", True)),
             "pin_code": str(self.config.get("pin_code", "")),
         }
 
     def get_web_url(self) -> str:
         ip = get_primary_ip(str(self.config.get("bind_interface", "auto")))
-        return f"http://{ip}:{self.actual_share_port}/"
+        return f"{self.lan_scheme}://{ip}:{self.actual_share_port}/"
+
+    def get_mdns_url(self) -> str:
+        return f"{self.lan_scheme}://{self.mdns.get_hostname()}:{self.actual_share_port}/"
 
     def get_webdav_url(self) -> str:
         ip = get_primary_ip(str(self.config.get("bind_interface", "auto")))
-        return f"http://{ip}:{self.actual_share_port}/dav/"
+        return f"{self.lan_scheme}://{ip}:{self.actual_share_port}/dav/"
 
-    def get_qr_svg(self, include_pin: bool = False) -> str:
-        url = self.get_web_url()
-        if include_pin and self.config.get("require_pin"):
-            url = f"{url}?pin={self.config.get('pin_code')}"
-        return qr_svg(url, box_size=7, border=4, dark="#0F172A", light="#FFFFFF")
+    def _ensure_qr_token(self, force_rotate: bool = False) -> Tuple[str, int, int]:
+        ttl = max(10, min(120, int(self.config.get("qr_rotate_seconds", 30) or 30)))
+        now = time.time()
+        with self._lock:
+            # Prune expired tokens
+            self._qr_valid_tokens = {k: v for k, v in self._qr_valid_tokens.items() if v > now}
+            if force_rotate or not self._qr_token or now >= self._qr_token_expires:
+                self._qr_token = secrets.token_urlsafe(12)
+                self._qr_token_expires = now + ttl
+                # Allow a short grace period past rotation so scans mid-refresh still succeed
+                self._qr_valid_tokens[self._qr_token] = self._qr_token_expires + 15.0
+            remaining = max(1, int(round(self._qr_token_expires - now)))
+            return self._qr_token, remaining, ttl
+
+    def validate_qr_token(self, token: str) -> bool:
+        tok = (token or "").strip()
+        if not tok:
+            return False
+        now = time.time()
+        with self._lock:
+            self._qr_valid_tokens = {k: v for k, v in self._qr_valid_tokens.items() if v > now}
+            return tok in self._qr_valid_tokens
+
+    def get_qr_state(self, include_pin: Optional[bool] = None, force_rotate: bool = False) -> dict:
+        dynamic = bool(self.config.get("qr_dynamic_enabled", False))
+        embed_pin = bool(self.config.get("qr_embed_pin", False)) if include_pin is None else bool(include_pin)
+        base = self.get_web_url()
+        params = []
+        expires_in = 0
+        ttl = max(10, min(120, int(self.config.get("qr_rotate_seconds", 30) or 30)))
+        token = ""
+        if dynamic:
+            token, expires_in, ttl = self._ensure_qr_token(force_rotate=force_rotate)
+            params.append(f"pair={token}")
+        if embed_pin and self.config.get("require_pin"):
+            params.append(f"pin={self.config.get('pin_code')}")
+        url = f"{base}?{'&'.join(params)}" if params else base
+        svg = qr_svg(url, box_size=6, border=3, dark="#0F172A", light="#FFFFFF")
+        return {
+            "svg": svg,
+            "url": url,
+            "dynamic": dynamic,
+            "token": token,
+            "expires_in": expires_in,
+            "ttl": ttl,
+            "embed_pin": embed_pin,
+        }
+
+    def get_qr_svg(self, include_pin: Optional[bool] = None) -> str:
+        return self.get_qr_state(include_pin=include_pin)["svg"]
 
     def get_full_state(self) -> dict:
         cfg = self.config.snapshot()
@@ -310,28 +433,47 @@ class CopyFiEngine:
         resumable = self.jobs.list_resumable()
         shares_enriched = [{**s, "exists": Path(s["path"]).exists()} for s in cfg.get("shares", [])]
 
+        cfg_safe = dict(cfg)
+        cfg_safe["email_settings"] = public_email_settings(cfg.get("email_settings", {}))
         return {
-            "system": {**get_system_summary(), "enc_supported": gcm_available()},
-            "config": cfg,
+            "system": {**get_system_summary(), "enc_supported": gcm_available(), "is_admin": is_admin()},
+            "config": cfg_safe,
             "active_session_id": self._active_session_id,
+            "last_receive_dir": self.get_effective_receive_dir(),
             "network": {
                 "primary_ip": primary_ip,
                 "share_port": self.actual_share_port,
                 "discovery_port": int(cfg.get("discovery_port", 38525)),
                 "discovery_status": self.discovery.status,
+                "scanning": self.discovery.is_scanning,
+                "last_scan_subnet": self.discovery.last_scan_subnet,
+                "last_scan_ts": self.discovery.last_scan_ts,
                 "server_error": self.lan_server_error,
+                "scheme": self.lan_scheme,
+                "https_active": self.lan_scheme == "https",
+                "tls_note": self.lan_tls_note,
+                "mdns_active": self.mdns.active,
+                "mdns_host": self.mdns.get_hostname(),
+                "mdns_url": self.get_mdns_url(),
                 "web_url": web_url,
                 "webdav_url": dav_url,
                 "webdav_linux": f"dav://{primary_ip}:{self.actual_share_port}/dav/",
                 "interfaces": ifaces,
             },
             "peers": self.discovery.list_peers(),
+            "web_clients": self.list_web_clients(),
+            "known_web_clients": self.list_known_web_clients(),
+            "pending_web_approvals": self.list_pending_web_approvals(),
+            "lan_devices": self.list_all_wifi_devices(),
             "paired_sessions": self.sessions.list_public(),
             "pending_handshakes": pending_hs,
             "bluetooth": self.bluetooth.get_state(),
             "shares": shares_enriched,
             "drives": list_drives(),
             "disks": list_physical_disks(force_refresh=False),
+            "images": self.imager.list_images(),
+            "definitions": self.imager.list_definitions(),
+            "schedules": self.imager.list_schedules(),
             "transfers": {
                 "active": active,
                 "resumable": resumable,
@@ -380,6 +522,397 @@ class CopyFiEngine:
         with self._lock:
             self._log_items = []
         self.events.publish("logs_cleared", {})
+
+    # ------------------------------------------------------------------
+    # Connected Web Drop Clients & Unified Wi-Fi/LAN Device List
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _parse_ua_device(ua: str) -> str:
+        low = (ua or "").lower()
+        if "android" in low:
+            return "Android Phone"
+        if "iphone" in low:
+            return "iPhone"
+        if "ipad" in low:
+            return "iPad"
+        if "macintosh" in low or "mac os x" in low:
+            return "Mac Browser"
+        if "windows" in low:
+            return "Windows Browser"
+        if "linux" in low:
+            return "Linux Browser"
+        return "Web Browser"
+
+    def record_web_client(
+        self,
+        ip: str,
+        name: str = "",
+        user_agent: str = "",
+        active_transfer: Optional[bool] = None,
+        reconnect: bool = False,
+        client_id: str = "",
+    ) -> None:
+        clean_ip = (ip or "").strip()
+        if not clean_ip:
+            return
+        clean_cid = (client_id or "").strip()[:64]
+        now = time.time()
+        hint = self._parse_ua_device(user_agent)
+        changed = False
+        known_dirty = False
+        with self._lock:
+            if reconnect:
+                self._disconnected_web_ips.pop(clean_ip, None)
+            elif clean_ip in self._disconnected_web_ips:
+                return
+            effective_name = (name or hint)[:64]
+            if clean_cid:
+                krec = self._known_web_clients.get(clean_cid)
+                if krec is None:
+                    self._known_web_clients[clean_cid] = {
+                        "client_id": clean_cid,
+                        "name": effective_name,
+                        "custom_name": "",
+                        "device_hint": hint,
+                        "approved": False,
+                        "last_ip": clean_ip,
+                        "last_seen": now,
+                    }
+                    known_dirty = True
+                else:
+                    krec["last_ip"] = clean_ip
+                    krec["last_seen"] = now
+                    if name and name != "Web Device" and krec.get("name") != name[:64]:
+                        krec["name"] = name[:64]
+                        known_dirty = True
+                    if krec.get("custom_name"):
+                        effective_name = krec["custom_name"]
+            prev = self._web_clients.get(clean_ip)
+            if prev is None:
+                self._web_clients[clean_ip] = {
+                    "ip": clean_ip,
+                    "client_id": clean_cid,
+                    "name": effective_name,
+                    "device_hint": hint,
+                    "active_transfer": bool(active_transfer),
+                    "first_seen": now,
+                    "last_seen": now,
+                }
+                changed = True
+            else:
+                prev["last_seen"] = now
+                if clean_cid and prev.get("client_id") != clean_cid:
+                    prev["client_id"] = clean_cid
+                    changed = True
+                krec = self._known_web_clients.get(prev.get("client_id") or clean_cid)
+                custom = (krec.get("custom_name") or "") if krec else ""
+                desired_name = custom or (name if (name and name != "Web Device") else prev.get("name") or effective_name)
+                if desired_name and prev.get("name") != desired_name[:64]:
+                    prev["name"] = desired_name[:64]
+                    changed = True
+                if user_agent and prev.get("device_hint") == "Web Browser" and hint != "Web Browser":
+                    prev["device_hint"] = hint
+                    changed = True
+                if active_transfer is not None and bool(prev.get("active_transfer")) != bool(active_transfer):
+                    prev["active_transfer"] = bool(active_transfer)
+                    changed = True
+            if known_dirty:
+                save_known_web_clients(self._web_clients_path, self._known_web_clients)
+        if changed:
+            self._publish_lan_devices()
+
+    def is_web_client_approved(self, client_id: str, ip: str = "") -> bool:
+        if not self.config.get("require_web_approval", False):
+            return True
+        clean_cid = (client_id or "").strip()
+        if not clean_cid:
+            return False
+        with self._lock:
+            krec = self._known_web_clients.get(clean_cid)
+            return bool(krec and krec.get("approved"))
+
+    def request_web_approval(self, client_id: str, ip: str, name: str = "", user_agent: str = "") -> dict:
+        clean_cid = (client_id or "").strip()[:64]
+        clean_ip = (ip or "").strip()
+        if not clean_cid:
+            return {"ok": False, "status": "denied", "error": "Missing client ID"}
+        if self.is_web_client_approved(clean_cid, clean_ip):
+            return {"ok": True, "status": "approved"}
+        hint = self._parse_ua_device(user_agent)
+        now = time.time()
+        is_new = False
+        with self._lock:
+            prev = self._pending_web_approvals.get(clean_cid)
+            if prev is None:
+                prev = {
+                    "client_id": clean_cid,
+                    "ip": clean_ip,
+                    "name": (name or hint)[:64],
+                    "device_hint": hint,
+                    "status": "pending",
+                    "requested_at": now,
+                }
+                self._pending_web_approvals[clean_cid] = prev
+                is_new = True
+            elif prev.get("status") == "denied":
+                return {"ok": False, "status": "denied"}
+        if is_new:
+            self.events.publish("web_approval_request", dict(prev))
+            self._desktop_notify(
+                "Phone Approval Requested",
+                f"{prev['name']} ({clean_ip}) wants to connect to CopyFi Web Drop.",
+                "info",
+            )
+        return {"ok": True, "status": "pending"}
+
+    def decide_web_approval(self, client_id: str, approved: bool, trust: bool = True) -> dict:
+        clean_cid = (client_id or "").strip()[:64]
+        if not clean_cid:
+            raise ValueError("Client ID is required")
+        with self._lock:
+            req = self._pending_web_approvals.get(clean_cid)
+            if approved:
+                krec = self._known_web_clients.get(clean_cid) or {
+                    "client_id": clean_cid,
+                    "name": (req.get("name") if req else clean_cid)[:64],
+                    "custom_name": "",
+                    "device_hint": (req.get("device_hint") if req else "Web Browser"),
+                    "approved": False,
+                    "last_ip": (req.get("ip") if req else ""),
+                    "last_seen": time.time(),
+                }
+                krec["approved"] = bool(trust or approved)
+                krec["last_seen"] = time.time()
+                self._known_web_clients[clean_cid] = krec
+                save_known_web_clients(self._web_clients_path, self._known_web_clients)
+                if req:
+                    req["status"] = "approved"
+                    self._pending_web_approvals.pop(clean_cid, None)
+            else:
+                if clean_cid in self._known_web_clients:
+                    self._known_web_clients[clean_cid]["approved"] = False
+                    save_known_web_clients(self._web_clients_path, self._known_web_clients)
+                if req:
+                    req["status"] = "denied"
+            pending_list = [dict(v) for v in self._pending_web_approvals.values() if v.get("status") == "pending"]
+            known_list = list(self._known_web_clients.values())
+        self.events.publish("web_approvals", {"pending_web_approvals": pending_list, "known_web_clients": known_list})
+        self.web_events.publish("web_approval_result", {
+            "target_ip": "*",
+            "target_client_id": clean_cid,
+            "approved": bool(approved),
+        })
+        self._publish_lan_devices()
+        return {"ok": True, "client_id": clean_cid, "approved": bool(approved)}
+
+    def rename_web_client(self, client_id: str, custom_name: str) -> dict:
+        clean_cid = (client_id or "").strip()[:64]
+        clean_name = (custom_name or "").strip()[:64]
+        if not clean_cid:
+            raise ValueError("Client ID is required")
+        with self._lock:
+            krec = self._known_web_clients.get(clean_cid)
+            if not krec:
+                raise ValueError("Phone record not found")
+            krec["custom_name"] = clean_name
+            save_known_web_clients(self._web_clients_path, self._known_web_clients)
+            for wc in self._web_clients.values():
+                if wc.get("client_id") == clean_cid:
+                    wc["name"] = clean_name or krec.get("name") or wc.get("device_hint") or wc["ip"]
+        self._publish_lan_devices()
+        return {"ok": True, "client_id": clean_cid, "custom_name": clean_name}
+
+    def list_known_web_clients(self) -> List[dict]:
+        with self._lock:
+            items = [dict(v) for v in self._known_web_clients.values()]
+        items.sort(key=lambda x: -float(x.get("last_seen", 0)))
+        return items
+
+    def list_pending_web_approvals(self) -> List[dict]:
+        with self._lock:
+            return [dict(v) for v in self._pending_web_approvals.values() if v.get("status") == "pending"]
+
+    def is_web_client_disconnected(self, ip: str) -> bool:
+        clean_ip = (ip or "").strip()
+        with self._lock:
+            return clean_ip in self._disconnected_web_ips
+
+    def disconnect_web_client(self, ip: str) -> dict:
+        clean_ip = (ip or "").strip()
+        if not clean_ip:
+            raise ValueError("Device IP is required.")
+        to_cancel: List[str] = []
+        removed_name = clean_ip
+        with self._lock:
+            rec = self._web_clients.pop(clean_ip, None)
+            if rec:
+                removed_name = rec.get("name") or clean_ip
+            self._disconnected_web_ips[clean_ip] = time.time()
+            for tid, tr in list(self._active_transfers.items()):
+                if tr.get("transport") == "web" and tr.get("peer_host") == clean_ip:
+                    to_cancel.append(tid)
+        for tid in to_cancel:
+            self.cancel_transfer(tid, delete_parts=False)
+        self.web_events.publish("disconnected", {"target_ip": clean_ip, "target_client_id": ""})
+        self._publish_lan_devices()
+        self.notify_toast("info", f"Disconnected {removed_name} ({clean_ip})")
+        return {"ok": True, "ip": clean_ip, "cancelled_transfers": len(to_cancel)}
+
+    def _clear_web_client_transfer(self, ip: str) -> None:
+        clean_ip = (ip or "").strip()
+        if not clean_ip:
+            return
+        changed = False
+        with self._lock:
+            rec = self._web_clients.get(clean_ip)
+            if rec and rec.get("active_transfer"):
+                rec["active_transfer"] = False
+                rec["last_seen"] = time.time()
+                changed = True
+        if changed:
+            self._publish_lan_devices()
+
+    def list_web_clients(self) -> List[dict]:
+        now = time.time()
+        with self._lock:
+            active_ips = {
+                t.get("peer_host")
+                for t in self._active_transfers.values()
+                if t.get("transport") == "web" and t.get("peer_host")
+            }
+            out = []
+            stale = []
+            for ip, c in self._web_clients.items():
+                is_active = ip in active_ips or bool(c.get("active_transfer"))
+                if not is_active and (now - float(c.get("last_seen", 0))) > 90.0:
+                    stale.append(ip)
+                    continue
+                out.append({**c, "active_transfer": is_active})
+            for ip in stale:
+                self._web_clients.pop(ip, None)
+        out.sort(key=lambda x: (not x["active_transfer"], -x.get("last_seen", 0)))
+        return out
+
+    def list_all_wifi_devices(self) -> List[dict]:
+        """Unified view of ALL devices on the same Wi-Fi/LAN (CopyFi peers, Web Drop browsers, and ARP/LAN hosts)."""
+        peers = self.discovery.list_peers()
+        web_clients = self.list_web_clients()
+        lan_raw = self.discovery.list_lan_devices()
+        sessions = self.sessions.list_public()
+
+        by_ip: Dict[str, dict] = {}
+        for d in lan_raw:
+            ip = d["ip"]
+            by_ip[ip] = {
+                "ip": ip,
+                "mac": d.get("mac", ""),
+                "name": d.get("name") or f"LAN Device ({ip})",
+                "device_hint": d.get("device_hint") or "Wi-Fi / LAN Device",
+                "is_router": bool(d.get("is_router", False)),
+                "is_copyfi": False,
+                "is_webdrop": False,
+                "active_transfer": False,
+                "paired": False,
+                "device_id": "",
+                "share_port": int(self.config.get("share_port", 38526)),
+                "os": "",
+                "session_id": "",
+                "sas_code": "",
+                "last_seen": d.get("last_seen", 0),
+                "kind": "router" if d.get("is_router") else "lan",
+            }
+
+        for wc in web_clients:
+            ip = wc["ip"]
+            entry = by_ip.get(ip) or {
+                "ip": ip,
+                "mac": "",
+                "name": wc.get("name") or wc.get("device_hint") or ip,
+                "device_hint": wc.get("device_hint") or "Web Browser",
+                "is_router": False,
+                "is_copyfi": False,
+                "is_webdrop": True,
+                "active_transfer": bool(wc.get("active_transfer", False)),
+                "paired": False,
+                "device_id": "",
+                "share_port": int(self.config.get("share_port", 38526)),
+                "os": wc.get("device_hint") or "Browser",
+                "session_id": "",
+                "sas_code": "",
+                "last_seen": wc.get("last_seen", 0),
+                "kind": "webdrop",
+            }
+            entry["is_webdrop"] = True
+            entry["client_id"] = wc.get("client_id") or entry.get("client_id") or ""
+            entry["active_transfer"] = bool(wc.get("active_transfer", False))
+            if wc.get("name") and wc["name"] != "Web Device":
+                entry["name"] = wc["name"]
+            elif not entry.get("name") or entry["name"].startswith("Mobile / Wi-Fi Device") or entry["name"].startswith("LAN Device"):
+                entry["name"] = wc.get("device_hint") or wc.get("name") or ip
+            if wc.get("device_hint"):
+                entry["device_hint"] = wc["device_hint"]
+            entry["last_seen"] = max(float(entry.get("last_seen", 0)), float(wc.get("last_seen", 0)))
+            if not entry.get("is_copyfi"):
+                entry["kind"] = "webdrop"
+            by_ip[ip] = entry
+
+        for p in peers:
+            ip = p["host"]
+            sess = next(
+                (s for s in sessions if s.get("peer_id") == p["device_id"] or (s.get("peer_host") == ip and int(s.get("peer_port", 0)) == int(p["share_port"]))),
+                None,
+            )
+            entry = by_ip.get(ip) or {
+                "ip": ip,
+                "mac": "",
+                "is_router": False,
+                "is_webdrop": False,
+                "active_transfer": False,
+            }
+            entry.update({
+                "name": p["device_name"],
+                "device_hint": f"CopyFi ({p.get('os', 'PC')})",
+                "is_copyfi": True,
+                "is_router": False,
+                "paired": sess is not None,
+                "device_id": p["device_id"],
+                "share_port": int(p["share_port"]),
+                "os": p.get("os", "Unknown"),
+                "session_id": sess["session_id"] if sess else "",
+                "sas_code": sess.get("sas_code", "") if sess else "",
+                "last_seen": max(float(entry.get("last_seen", 0)), float(p.get("last_seen", 0))),
+                "kind": "copyfi",
+            })
+            by_ip[ip] = entry
+
+        def _sort_key(d: dict):
+            if d["is_copyfi"]:
+                grp = 0
+            elif d["is_webdrop"]:
+                grp = 1
+            elif not d["is_router"]:
+                grp = 2 if not d["name"].startswith(("LAN Device (", "Mobile / Wi-Fi Device (")) else 3
+            else:
+                grp = 4
+            try:
+                ip_k = tuple(int(x) for x in d["ip"].split("."))
+            except ValueError:
+                ip_k = (999, 999, 999, 999)
+            return (grp, d["name"].lower(), ip_k)
+
+        items = list(by_ip.values())
+        items.sort(key=_sort_key)
+        return items
+
+    def _publish_lan_devices(self) -> None:
+        self.events.publish("lan_devices", {
+            "lan_devices": self.list_all_wifi_devices(),
+            "web_clients": self.list_web_clients(),
+            "scanning": self.discovery.is_scanning,
+            "last_scan_subnet": self.discovery.last_scan_subnet,
+            "last_scan_ts": self.discovery.last_scan_ts,
+        })
 
     # ------------------------------------------------------------------
     # Secure Handshake (DH-2048 + 6-digit SAS + Mutual Role Opt-In)
@@ -697,6 +1230,7 @@ class CopyFiEngine:
         shares = self.config.get("shares", [])
         enriched = [{**s, "exists": Path(s["path"]).exists()} for s in shares]
         self.events.publish("shares", {"shares": enriched, "shares_rev": self._shares_rev})
+        self.web_events.publish("shares_updated", {"target_ip": "*", "target_client_id": "", "shares_rev": self._shares_rev})
         self.discovery.announce_now()
         threading.Timer(0.3, self.discovery.announce_now).start()
 
@@ -709,14 +1243,28 @@ class CopyFiEngine:
             "device_name", "avatar_color", "receive_dir", "share_port",
             "bind_interface", "auto_accept", "require_dest_confirm", "run_in_background",
             "desktop_notifications", "require_pin", "require_handshake",
+            "require_web_approval", "https_enabled", "mdns_enabled",
             "encrypt_transfers", "pin_code", "conflict_policy", "verify_checksum",
             "parallel_transfers", "theme", "bluetooth_enabled", "trusted_devices",
+            "qr_dynamic_enabled", "qr_embed_pin", "qr_rotate_seconds",
+            "clone_defaults", "backup_defaults", "email_settings",
         }
         clean = {}
         for k, v in patch.items():
             if k not in allowed:
                 continue
-            if k == "device_name":
+            if k == "qr_rotate_seconds":
+                clean[k] = max(10, min(120, int(v)))
+            elif k == "email_settings":
+                clean[k] = normalize_email_settings(v, self.config.get("email_settings", {}))
+            elif k == "clone_defaults":
+                from .cloner import normalize_clone_options
+                clean[k] = normalize_clone_options(v)
+            elif k == "backup_defaults":
+                opts = normalize_backup_options(v)
+                opts["password"] = ""
+                clean[k] = opts
+            elif k == "device_name":
                 clean[k] = str(v).strip()[:48] or self.config.get("device_name")
             elif k == "receive_dir":
                 p = Path(str(v).strip())
@@ -748,10 +1296,17 @@ class CopyFiEngine:
         old_port = int(self.config.get("share_port", 38526))
         old_iface = str(self.config.get("bind_interface", "auto"))
         old_bt = bool(self.config.get("bluetooth_enabled", True))
+        old_https = bool(self.config.get("https_enabled", False))
+        old_mdns = bool(self.config.get("mdns_enabled", True))
         updated = self.config.update(clean)
 
-        if "share_port" in clean and int(clean["share_port"]) != old_port:
-            self._start_lan_server(int(clean["share_port"]))
+        if ("share_port" in clean and int(clean["share_port"]) != old_port) or ("https_enabled" in clean and bool(clean["https_enabled"]) != old_https):
+            self._start_lan_server(int(updated.get("share_port", 38526)))
+        if "mdns_enabled" in clean and bool(clean["mdns_enabled"]) != old_mdns:
+            if clean["mdns_enabled"]:
+                self.mdns.start()
+            else:
+                self.mdns.stop()
         if "bind_interface" in clean and str(clean["bind_interface"]) != old_iface:
             self.discovery.update_config(bind_interface=str(clean["bind_interface"]))
         else:
@@ -813,6 +1368,7 @@ class CopyFiEngine:
 
         dest = Path(str(dec.get("dest_dir") or default_dir))
         dest.mkdir(parents=True, exist_ok=True)
+        self._last_receive_dir = str(dest)
         dest_map: dict = {}
         raw_map = dec.get("dest_map") or {}
         if isinstance(raw_map, dict):
@@ -917,16 +1473,34 @@ class CopyFiEngine:
         if not accepted or dest_dir is None:
             return {"accepted": False, "reason": "Declined by receiver"}
 
-        job_files = [
-            {
-                "rel_path": sanitize_relpath(str(f.get("rel_path") or f.get("name") or "file")),
-                "name": str(f.get("name") or "file"),
-                "size": int(f.get("size") or 0),
+        job_files = []
+        seen_rels = set()
+        for f in raw_files:
+            if not isinstance(f, dict):
+                continue
+            base_rel = sanitize_relpath(str(f.get("rel_path") or f.get("name") or "file"))
+            rel = base_rel
+            if rel.lower() in seen_rels:
+                parent, _, leaf = base_rel.rpartition("/")
+                stem, dot, ext = leaf.rpartition(".")
+                if not dot:
+                    stem, ext = leaf, ""
+                idx = 1
+                while True:
+                    cand_leaf = f"{stem} ({idx}).{ext}" if dot else f"{stem} ({idx})"
+                    cand = f"{parent}/{cand_leaf}" if parent else cand_leaf
+                    if cand.lower() not in seen_rels:
+                        rel = cand
+                        break
+                    idx += 1
+            seen_rels.add(rel.lower())
+            job_files.append({
+                "rel_path": rel,
+                "name": str(f.get("name") or rel.rpartition("/")[2] or "file"),
+                "size": max(0, int(f.get("size") or 0)),
                 "bytes_done": 0,
                 "status": "pending",
-            }
-            for f in raw_files
-        ]
+            })
         job = {
             "transfer_id": transfer_id,
             "direction": "incoming",
@@ -963,6 +1537,8 @@ class CopyFiEngine:
             self._pause_events[tid] = pause_ev
             sess = {
                 "transfer_id": tid,
+                "transport": job.get("transport", "lan"),
+                "peer_host": job.get("peer_host", ""),
                 "dest_dir": job["dest_dir"],
                 "dest_map": dict(job.get("dest_map") or {}),
                 "conflict_policy": job.get("conflict_policy", "merge"),
@@ -979,10 +1555,50 @@ class CopyFiEngine:
                 "last_sample_ts": time.time(),
                 "last_sample_bytes": int(job.get("bytes_done", 0)),
                 "ema_speed": 0.0,
+                "file_ranges": {},
                 "lock": threading.Lock(),
             }
             self._incoming_sessions[tid] = sess
         return sess
+
+    @staticmethod
+    def _merge_ranges(ranges: List[Tuple[int, int]], start: int, end: int) -> Tuple[List[Tuple[int, int]], int, int]:
+        if end < start:
+            end = start
+        merged: List[Tuple[int, int]] = []
+        items = sorted(ranges + [(start, end)])
+        for s, e in items:
+            if merged and s <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+            else:
+                merged.append((s, e))
+        total_covered = sum(e - s for s, e in merged)
+        contiguous = merged[0][1] if (merged and merged[0][0] == 0) else 0
+        return merged, total_covered, contiguous
+
+    def record_incoming_range(
+        self,
+        transfer_id: str,
+        relpath: str,
+        start: int,
+        end: int,
+        expected_total: int,
+    ) -> Tuple[int, int, bool]:
+        """Track byte ranges written (supports parallel out-of-order chunks safely)."""
+        sess = self.get_or_restore_incoming_session(transfer_id)
+        safe_rel = sanitize_relpath(relpath)
+        if not sess:
+            return end, end, (expected_total == 0 or end >= expected_total)
+        with sess["lock"]:
+            fmap = sess.setdefault("file_ranges", {})
+            merged, covered, contiguous = self._merge_ranges(fmap.get(safe_rel, []), start, end)
+            fmap[safe_rel] = merged
+            is_complete = (expected_total == 0) or (len(merged) == 1 and merged[0][0] == 0 and merged[0][1] >= expected_total)
+        if is_complete:
+            with sess["lock"]:
+                sess.get("file_ranges", {}).pop(safe_rel, None)
+        self.record_incoming_progress(transfer_id, safe_rel, max(0, end - start), file_bytes=covered)
+        return contiguous, covered, is_complete
 
     def get_or_restore_incoming_session(self, transfer_id: str) -> Optional[dict]:
         with self._lock:
@@ -1003,10 +1619,20 @@ class CopyFiEngine:
         mapped = (sess.get("dest_map") or {}).get(root)
         return Path(mapped) if mapped else Path(sess["dest_dir"])
 
-    def get_incoming_file_offset(self, transfer_id: str, relpath: str, expected_size: int, expected_sha: str = "") -> dict:
+    def get_incoming_file_offset(
+        self,
+        transfer_id: str,
+        relpath: str,
+        expected_size: int,
+        expected_sha: str = "",
+        mark_done: bool = False,
+    ) -> dict:
         sess = self.get_or_restore_incoming_session(transfer_id)
         if not sess:
             return {"ok": False, "error": "Transfer session not found"}
+        if sess["cancel_ev"].is_set():
+            return {"ok": True, "cancelled": True, "paused": False, "completed": False, "offset": 0}
+        paused = sess["pause_ev"].is_set()
         dest_dir = self.resolve_incoming_dest(transfer_id, relpath)
         if dest_dir is None:
             return {"ok": False, "error": "Destination not found"}
@@ -1015,12 +1641,27 @@ class CopyFiEngine:
         policy = str(sess.get("conflict_policy", "merge"))
         if target.exists() and policy in ("merge", "resume"):
             if file_matches_existing(target, expected_size, expected_sha):
-                return {"ok": True, "completed": True, "deduplicated": True, "offset": expected_size}
+                if mark_done:
+                    self.record_incoming_file_done(transfer_id, safe_rel, str(target), expected_size)
+                return {
+                    "ok": True,
+                    "completed": True,
+                    "deduplicated": True,
+                    "paused": paused,
+                    "cancelled": False,
+                    "offset": expected_size,
+                }
         part = target.with_name(target.name + ".copyfi.part")
         if part.exists():
             off = part.stat().st_size
-            return {"ok": True, "completed": False, "offset": min(off, expected_size) if expected_size else off}
-        return {"ok": True, "completed": False, "offset": 0}
+            return {
+                "ok": True,
+                "completed": False,
+                "paused": paused,
+                "cancelled": False,
+                "offset": min(off, expected_size) if expected_size else off,
+            }
+        return {"ok": True, "completed": False, "paused": paused, "cancelled": False, "offset": 0}
 
     def _handle_bt_offer_blocking(self, offer: dict) -> Tuple[bool, Optional[Path], str]:
         offer_copy = {
@@ -1041,13 +1682,16 @@ class CopyFiEngine:
         if not sess:
             return
         with sess["lock"]:
-            if file_bytes is not None:
-                job_sum = self.jobs.get_summary(transfer_id)
-                bd = int(job_sum["bytes_done"]) if job_sum else (sess["bytes_done"] + nbytes)
+            job_sum = self.jobs.get_summary(transfer_id)
+            if job_sum is not None:
+                bd = int(job_sum["bytes_done"])
+                fdone = int(job_sum["files_done"])
                 sess["bytes_done"] = bd
+                sess["files_done"] = fdone
             else:
                 sess["bytes_done"] += nbytes
                 bd = sess["bytes_done"]
+                fdone = sess["files_done"]
             now = time.time()
             if not force_flush and (now - sess["last_emit"] < 0.12):
                 return
@@ -1061,11 +1705,12 @@ class CopyFiEngine:
             spd = sess["ema_speed"] if sess["ema_speed"] > 0 else (max(0, bd - sess["start_bytes"]) / max(0.001, now - sess["start_ts"]))
             total = sess["total_bytes"]
             eta = (total - bd) / spd if spd > 0 else 0
-            fidx = min(sess["file_count"], sess["files_done"] + 1)
+            fidx = min(sess["file_count"], fdone + 1)
         self._on_transfer_event("progress", {
             "transfer_id": transfer_id,
             "current_file": relpath,
             "file_index": fidx,
+            "files_done": fdone,
             "file_count": sess["file_count"],
             "bytes_done": bd,
             "total_bytes": total,
@@ -1080,9 +1725,36 @@ class CopyFiEngine:
         if not sess:
             return
         with sess["lock"]:
-            sess["files_done"] += 1
-            if saved_path and len(sess["saved_paths"]) < 30:
+            job_sum = self.jobs.get_summary(transfer_id)
+            if job_sum is not None:
+                bd = int(job_sum["bytes_done"])
+                fdone = int(job_sum["files_done"])
+                sess["bytes_done"] = bd
+                sess["files_done"] = fdone
+            else:
+                sess["files_done"] += 1
+                bd = sess["bytes_done"]
+                fdone = sess["files_done"]
+            if saved_path and saved_path not in sess["saved_paths"] and len(sess["saved_paths"]) < 30:
                 sess["saved_paths"].append(saved_path)
+            now = time.time()
+            sess["last_emit"] = now
+            spd = sess["ema_speed"] if sess["ema_speed"] > 0 else (max(0, bd - sess["start_bytes"]) / max(0.001, now - sess["start_ts"]))
+            total = sess["total_bytes"]
+            eta = (total - bd) / spd if spd > 0 else 0
+            fidx = min(sess["file_count"], fdone)
+        self._on_transfer_event("progress", {
+            "transfer_id": transfer_id,
+            "current_file": relpath,
+            "file_index": fidx,
+            "files_done": fdone,
+            "file_count": sess["file_count"],
+            "bytes_done": bd,
+            "total_bytes": total,
+            "speed": spd,
+            "eta": max(0, eta),
+            "status": "active",
+        })
 
     def complete_incoming_transfer(self, transfer_id: str) -> dict:
         with self._lock:
@@ -1096,12 +1768,18 @@ class CopyFiEngine:
         saved_paths = sess["saved_paths"] if sess else (job.get("saved_paths", []) if job else [])
         bytes_done = sess["bytes_done"] if sess else (job.get("bytes_done", 0) if job else 0)
         total_bytes = sess["total_bytes"] if sess else (job.get("total_bytes", 0) if job else 0)
+        files_done = sess["files_done"] if sess else (job.get("files_done", 0) if job else 0)
+        peer_host = sess.get("peer_host", "") if sess else (job.get("peer_host", "") if job else "")
+        transport = sess.get("transport", "lan") if sess else (job.get("transport", "lan") if job else "lan")
         elapsed = max(0.001, time.time() - (sess["start_ts"] if sess else time.time()))
+        if transport == "web":
+            self._clear_web_client_transfer(peer_host)
         self._on_transfer_event("done", {
             "transfer_id": transfer_id,
             "status": "completed",
             "bytes_done": bytes_done,
             "total_bytes": total_bytes,
+            "files_done": files_done,
             "dest_dir": dest_dir,
             "saved_paths": saved_paths,
             "elapsed": elapsed,
@@ -1214,6 +1892,9 @@ class CopyFiEngine:
         return {"started": started, "errors": errors}
 
     def pause_transfer(self, transfer_id: str, remote_initiated: bool = False) -> bool:
+        if transfer_id.startswith("img-"):
+            ok = self.imager.pause_job(transfer_id)
+            return ok
         with self._lock:
             pev = self._pause_events.get(transfer_id)
             if pev:
@@ -1442,6 +2123,7 @@ class CopyFiEngine:
     ) -> dict:
         target_dir = Path(dest_dir or str(self.config.get("receive_dir")))
         target_dir.mkdir(parents=True, exist_ok=True)
+        self._last_receive_dir = str(target_dir)
         transfer_id = str(uuid.uuid4())
         session = self._get_session_for(host, port)
         job = {
@@ -1492,6 +2174,25 @@ class CopyFiEngine:
         ).start()
 
     def cancel_transfer(self, transfer_id: str, delete_parts: bool = True) -> bool:
+        if transfer_id.startswith(("img-", "ver-", "rst-")):
+            return self.imager.cancel_job(transfer_id)
+        with self._lock:
+            inbox_id = self._web_inbox_transfer_map.pop(transfer_id, "")
+            inbox_item = self._web_inbox.pop(inbox_id, None) if inbox_id else None
+        if inbox_item is not None:
+            with self._lock:
+                save_web_inbox(self._web_inbox_path, self._web_inbox)
+            ev_c = self._cancel_events.pop(transfer_id, None)
+            if ev_c:
+                ev_c.set()
+            self.web_events.publish("inbox_updated", {
+                "target_ip": inbox_item.get("target_ip", "*"),
+                "target_client_id": inbox_item.get("target_client_id", ""),
+                "item_id": inbox_id,
+                "action": "cancelled",
+            })
+            self._on_transfer_event("done", {"transfer_id": transfer_id, "status": "cancelled", "error": "Cancelled on PC"})
+            return True
         with self._lock:
             ev = self._cancel_events.get(transfer_id)
             sess = self._incoming_sessions.pop(transfer_id, None)
@@ -1507,10 +2208,479 @@ class CopyFiEngine:
                     t.with_name(t.name + ".copyfi.part").unlink(missing_ok=True)
                 except OSError:
                     pass
+        if job and job.get("transport") == "web":
+            self._clear_web_client_transfer(job.get("peer_host", ""))
+        elif sess and sess.get("transport") == "web":
+            self._clear_web_client_transfer(sess.get("peer_host", ""))
         if ev or job or sess:
             self._on_transfer_event("done", {"transfer_id": transfer_id, "status": "cancelled", "error": "Cancelled"})
             return True
         return self.bluetooth.cancel_transfer(transfer_id)
+
+    def resume_incoming_transfer(self, transfer_id: str) -> dict:
+        """Resume a paused incoming Web Drop upload session on the PC receiver."""
+        sess = self.get_or_restore_incoming_session(transfer_id)
+        if not sess:
+            return {"ok": False, "error": "Transfer session not found"}
+        if sess["cancel_ev"].is_set():
+            return {"ok": False, "error": "Transfer was cancelled"}
+        sess["pause_ev"].clear()
+        summary = self.jobs.update(transfer_id, {"status": "active", "error": ""}, force_flush=True) or {}
+        rec = {
+            **summary,
+            "transfer_id": transfer_id,
+            "direction": "incoming",
+            "kind": "receive",
+            "transport": sess.get("transport", "web"),
+            "peer_host": sess.get("peer_host", ""),
+            "dest_dir": sess.get("dest_dir", ""),
+            "bytes_done": int(summary.get("bytes_done", sess.get("bytes_done", 0))),
+            "total_bytes": int(summary.get("total_bytes", sess.get("total_bytes", 0))),
+            "files_done": int(summary.get("files_done", sess.get("files_done", 0))),
+            "file_count": int(summary.get("file_count", sess.get("file_count", 0))),
+            "status": "active",
+            "current_file": summary.get("current_file") or "Resuming upload…",
+        }
+        self._on_transfer_event("start", rec)
+        return {"ok": True, "transfer_id": transfer_id}
+
+    # ------------------------------------------------------------------
+    # PC -> Android/iOS Web Drop Push Inbox (Files, Folders & Text/Links)
+    # ------------------------------------------------------------------
+
+    def _prune_web_inbox_locked(self) -> None:
+        now = time.time()
+        expired = [
+            iid for iid, item in self._web_inbox.items()
+            if float(item.get("expires_at", 0)) < now
+        ]
+        for iid in expired:
+            item = self._web_inbox.pop(iid, None)
+            if item and item.get("transfer_id"):
+                self._web_inbox_transfer_map.pop(item["transfer_id"], None)
+
+    @staticmethod
+    def _web_inbox_matches(item: dict, client_ip: str, client_id: str = "") -> bool:
+        target_ip = str(item.get("target_ip") or "*").strip()
+        target_cid = str(item.get("target_client_id") or "").strip()
+        if target_ip == "*" and not target_cid:
+            return True
+        if target_cid and client_id and target_cid == client_id:
+            return True
+        if target_ip and client_ip and target_ip == client_ip:
+            return True
+        return False
+
+    @staticmethod
+    def _public_web_inbox_item(item: dict) -> dict:
+        if item["kind"] == "text":
+            return {
+                "id": item["id"],
+                "kind": "text",
+                "sender_name": item.get("sender_name", "PC"),
+                "target_ip": item.get("target_ip", "*"),
+                "target_name": item.get("target_name", "All Phones"),
+                "text": item.get("text", ""),
+                "created_at": item.get("created_at", 0),
+                "status": item.get("status", "pending"),
+            }
+        downloaded = item.get("downloaded_files") or set()
+        raw_files = item.get("files") or []
+        public_files = [
+            {
+                "rel_path": f["rel_path"],
+                "name": f["name"],
+                "size": int(f["size"]),
+                "downloaded": f["rel_path"] in downloaded,
+            }
+            for f in raw_files[:5000]
+        ]
+        return {
+            "id": item["id"],
+            "transfer_id": item.get("transfer_id", ""),
+            "kind": "files",
+            "sender_name": item.get("sender_name", "PC"),
+            "target_ip": item.get("target_ip", "*"),
+            "target_name": item.get("target_name", "All Phones"),
+            "message": item.get("message", ""),
+            "created_at": item.get("created_at", 0),
+            "status": item.get("status", "pending"),
+            "file_count": int(item.get("file_count", len(raw_files))),
+            "total_bytes": int(item.get("total_bytes", 0)),
+            "bytes_done": int(item.get("bytes_done", 0)),
+            "files_downloaded": len(downloaded),
+            "groups": item.get("groups") or [],
+            "files": public_files,
+            "files_truncated": len(raw_files) > 5000,
+        }
+
+    def list_web_inbox_for_client(self, client_ip: str, client_id: str = "") -> List[dict]:
+        clean_ip = (client_ip or "").strip()
+        clean_cid = (client_id or "").strip()
+        key = clean_cid or clean_ip
+        with self._lock:
+            self._prune_web_inbox_locked()
+            out = []
+            for item in self._web_inbox.values():
+                if not self._web_inbox_matches(item, clean_ip, clean_cid):
+                    continue
+                if item.get("status") in ("cancelled", "declined"):
+                    continue
+                dismissed = item.get("dismissed_by") or set()
+                if key and key in dismissed:
+                    continue
+                if clean_ip and clean_ip in dismissed:
+                    continue
+                out.append(self._public_web_inbox_item(item))
+        out.sort(key=lambda x: -float(x.get("created_at", 0)))
+        return out
+
+    def get_web_inbox_item(self, item_id: str, client_ip: str = "", client_id: str = "") -> Optional[dict]:
+        with self._lock:
+            self._prune_web_inbox_locked()
+            item = self._web_inbox.get(item_id)
+            if not item:
+                return None
+            if client_ip or client_id:
+                if not self._web_inbox_matches(item, (client_ip or "").strip(), (client_id or "").strip()):
+                    return None
+            if item.get("status") in ("cancelled", "declined"):
+                return None
+            return item
+
+    def send_paths_to_web_client(
+        self,
+        paths: List[str],
+        target_ip: str = "*",
+        target_client_id: str = "",
+        target_name: str = "",
+        message: str = "",
+    ) -> dict:
+        clean_paths = [str(p) for p in (paths or []) if str(p).strip()]
+        if not clean_paths:
+            raise ValueError("No files or folders selected")
+        clean_ip = (target_ip or "*").strip() or "*"
+        clean_cid = (target_client_id or "").strip()[:64]
+        sender = str(self.config.get("device_name") or "PC")
+        label = (target_name or "").strip()
+        if not label:
+            if clean_ip == "*" and not clean_cid:
+                label = "All Connected Phones"
+            else:
+                with self._lock:
+                    wc = self._web_clients.get(clean_ip)
+                label = (wc.get("name") if wc else clean_ip) or clean_ip
+
+        item_id = secrets.token_hex(8)
+        tid = str(uuid.uuid4())
+        now = time.time()
+        cancel_ev = threading.Event()
+        with self._lock:
+            self._cancel_events[tid] = cancel_ev
+            self._web_inbox_transfer_map[tid] = item_id
+
+        self._on_transfer_event("start", {
+            "transfer_id": tid,
+            "direction": "outgoing",
+            "kind": "web_push",
+            "transport": "web",
+            "peer_name": label,
+            "peer_host": clean_ip if clean_ip != "*" else "Web Drop",
+            "file_count": len(clean_paths),
+            "files_done": 0,
+            "total_bytes": 0,
+            "bytes_done": 0,
+            "speed": 0,
+            "eta": 0,
+            "status": "scanning",
+            "current_file": f"Scanning {len(clean_paths)} selected item(s)…",
+        })
+
+        def _scan_and_publish() -> None:
+            try:
+                manifest, total_bytes = collect_items_manifest(clean_paths)
+                if cancel_ev.is_set():
+                    return
+                if not manifest:
+                    with self._lock:
+                        self._cancel_events.pop(tid, None)
+                        self._web_inbox_transfer_map.pop(tid, None)
+                    self._on_transfer_event("done", {"transfer_id": tid, "status": "failed", "error": "No readable files found"})
+                    return
+                groups = self._build_offer_groups(manifest)
+                item = {
+                    "id": item_id,
+                    "transfer_id": tid,
+                    "kind": "files",
+                    "sender_name": sender,
+                    "target_ip": clean_ip,
+                    "target_client_id": clean_cid,
+                    "target_name": label,
+                    "message": (message or "").strip()[:500],
+                    "created_at": now,
+                    "expires_at": now + 86400.0,
+                    "status": "pending",
+                    "files": manifest,
+                    "groups": groups,
+                    "file_count": len(manifest),
+                    "total_bytes": int(total_bytes),
+                    "bytes_done": 0,
+                    "downloaded_files": set(),
+                    "dismissed_by": set(),
+                    "start_ts": now,
+                    "last_emit": 0.0,
+                }
+                with self._lock:
+                    if cancel_ev.is_set():
+                        return
+                    self._cancel_events.pop(tid, None)
+                    self._prune_web_inbox_locked()
+                    self._web_inbox[item_id] = item
+                    self._web_inbox_transfer_map[tid] = item_id
+                    save_web_inbox(self._web_inbox_path, self._web_inbox)
+                    pub = self._public_web_inbox_item(item)
+
+                self._on_transfer_event("progress", {
+                    "transfer_id": tid,
+                    "file_count": len(manifest),
+                    "files_done": 0,
+                    "total_bytes": int(total_bytes),
+                    "bytes_done": 0,
+                    "status": "waiting",
+                    "current_file": "Waiting for phone to download…",
+                })
+                self.web_events.publish("inbox_item", {
+                    "target_ip": clean_ip,
+                    "target_client_id": clean_cid,
+                    "item": pub,
+                })
+                self.notify_toast("success", f"Ready on {label}: {len(manifest)} item(s) ({format_bytes(total_bytes)})")
+            except Exception as exc:
+                with self._lock:
+                    self._cancel_events.pop(tid, None)
+                    self._web_inbox_transfer_map.pop(tid, None)
+                self._on_transfer_event("done", {"transfer_id": tid, "status": "failed", "error": str(exc)})
+
+        threading.Thread(target=_scan_and_publish, name=f"copyfi-web-scan-{item_id}", daemon=True).start()
+        return {"ok": True, "item_id": item_id, "transfer_id": tid, "status": "scanning", "target_name": label}
+
+    def send_clipboard_to_web_client(
+        self,
+        text: str,
+        target_ip: str = "*",
+        target_client_id: str = "",
+        target_name: str = "",
+    ) -> dict:
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise ValueError("Please enter text or a link to send")
+        clean_ip = (target_ip or "*").strip() or "*"
+        clean_cid = (target_client_id or "").strip()[:64]
+        sender = str(self.config.get("device_name") or "PC")
+        label = (target_name or "").strip()
+        if not label:
+            if clean_ip == "*" and not clean_cid:
+                label = "All Connected Phones"
+            else:
+                with self._lock:
+                    wc = self._web_clients.get(clean_ip)
+                label = (wc.get("name") if wc else clean_ip) or clean_ip
+        item_id = secrets.token_hex(8)
+        now = time.time()
+        item = {
+            "id": item_id,
+            "kind": "text",
+            "sender_name": sender,
+            "target_ip": clean_ip,
+            "target_client_id": clean_cid,
+            "target_name": label,
+            "text": clean_text[:500000],
+            "created_at": now,
+            "expires_at": now + 86400.0,
+            "status": "pending",
+            "dismissed_by": set(),
+        }
+        with self._lock:
+            self._prune_web_inbox_locked()
+            self._web_inbox[item_id] = item
+            save_web_inbox(self._web_inbox_path, self._web_inbox)
+            pub = self._public_web_inbox_item(item)
+        self.web_events.publish("inbox_item", {
+            "target_ip": clean_ip,
+            "target_client_id": clean_cid,
+            "item": pub,
+        })
+        self.notify_toast("success", f"Sent text/link to {label}")
+        return {"ok": True, "item_id": item_id, "target_name": label}
+
+    def record_web_inbox_progress(
+        self,
+        item_id: str,
+        bytes_delta: int = 0,
+        current_file: str = "",
+        file_completed_rel: str = "",
+        zip_completed: bool = False,
+        client_ip: str = "",
+    ) -> None:
+        done_payload = None
+        prog_payload = None
+        pub_update = None
+        with self._lock:
+            item = self._web_inbox.get(item_id)
+            if not item or item.get("kind") != "files":
+                return
+            if item.get("status") in ("cancelled", "declined"):
+                return
+            if item["status"] == "pending":
+                item["status"] = "downloading"
+                item["start_ts"] = time.time()
+            total = int(item.get("total_bytes", 0))
+            if bytes_delta > 0:
+                item["bytes_done"] = min(total, int(item.get("bytes_done", 0)) + int(bytes_delta)) if total > 0 else int(item.get("bytes_done", 0)) + int(bytes_delta)
+            dl_set = item.setdefault("downloaded_files", set())
+            if file_completed_rel:
+                dl_set.add(file_completed_rel)
+            if zip_completed:
+                for f in item.get("files") or []:
+                    dl_set.add(f["rel_path"])
+                item["bytes_done"] = total
+            all_done = zip_completed or (len(dl_set) >= int(item.get("file_count", 1)))
+            now = time.time()
+            tid = item.get("transfer_id", "")
+            if all_done and item["status"] != "completed":
+                item["status"] = "completed"
+                item["bytes_done"] = total
+                elapsed = max(0.001, now - float(item.get("start_ts", now)))
+                self._web_inbox_transfer_map.pop(tid, None)
+                done_payload = {
+                    "transfer_id": tid,
+                    "status": "completed",
+                    "bytes_done": total,
+                    "total_bytes": total,
+                    "files_done": int(item.get("file_count", len(dl_set))),
+                    "elapsed": elapsed,
+                    "speed": total / elapsed,
+                    "peer_name": client_ip or item.get("target_name", "Phone"),
+                    "peer_host": client_ip or item.get("target_ip", ""),
+                }
+                pub_update = {
+                    "target_ip": item.get("target_ip", "*"),
+                    "target_client_id": item.get("target_client_id", ""),
+                    "item_id": item_id,
+                    "action": "completed",
+                    "item": self._public_web_inbox_item(item),
+                }
+            elif (now - float(item.get("last_emit", 0))) >= 0.15 or file_completed_rel:
+                item["last_emit"] = now
+                elapsed = max(0.001, now - float(item.get("start_ts", now)))
+                bd = int(item.get("bytes_done", 0))
+                spd = bd / elapsed
+                eta = (total - bd) / spd if spd > 0 else 0
+                prog_payload = {
+                    "transfer_id": tid,
+                    "current_file": current_file or "Downloading on phone…",
+                    "files_done": len(dl_set),
+                    "file_count": int(item.get("file_count", 1)),
+                    "bytes_done": bd,
+                    "total_bytes": total,
+                    "speed": spd,
+                    "eta": max(0, eta),
+                    "status": "active",
+                }
+        if prog_payload:
+            self._on_transfer_event("progress", prog_payload)
+        if done_payload:
+            with self._lock:
+                save_web_inbox(self._web_inbox_path, self._web_inbox)
+            self._on_transfer_event("done", done_payload)
+        if pub_update:
+            self.web_events.publish("inbox_updated", pub_update)
+
+    def decide_web_inbox_item(self, item_id: str, action: str, client_ip: str = "", client_id: str = "") -> dict:
+        act = (action or "").strip().lower()
+        clean_ip = (client_ip or "").strip()
+        clean_cid = (client_id or "").strip()
+        key = clean_cid or clean_ip
+        done_payload = None
+        toast_info = None
+        pub_update = None
+        with self._lock:
+            item = self._web_inbox.get(item_id)
+            if not item:
+                return {"ok": False, "error": "Inbox item not found"}
+            if not self._web_inbox_matches(item, clean_ip, clean_cid):
+                return {"ok": False, "error": "Item not addressed to this device"}
+            tid = item.get("transfer_id", "")
+            if act == "accept":
+                if item.get("status") == "pending":
+                    item["status"] = "accepted"
+                pub_update = {
+                    "target_ip": item.get("target_ip", "*"),
+                    "target_client_id": item.get("target_client_id", ""),
+                    "item_id": item_id,
+                    "action": "accepted",
+                    "item": self._public_web_inbox_item(item),
+                }
+            elif act == "decline":
+                item["status"] = "declined"
+                if tid:
+                    self._web_inbox_transfer_map.pop(tid, None)
+                    done_payload = {"transfer_id": tid, "status": "cancelled", "error": f"Declined by {clean_ip or 'phone'}"}
+                toast_info = ("info", f"Phone declined transfer ({item.get('target_name', clean_ip)})")
+                pub_update = {
+                    "target_ip": item.get("target_ip", "*"),
+                    "target_client_id": item.get("target_client_id", ""),
+                    "item_id": item_id,
+                    "action": "declined",
+                }
+            elif act == "complete":
+                if item.get("kind") == "files" and item.get("status") != "completed":
+                    item["status"] = "completed"
+                    total = int(item.get("total_bytes", 0))
+                    item["bytes_done"] = total
+                    if tid:
+                        self._web_inbox_transfer_map.pop(tid, None)
+                        elapsed = max(0.001, time.time() - float(item.get("start_ts", time.time())))
+                        done_payload = {
+                            "transfer_id": tid,
+                            "status": "completed",
+                            "bytes_done": total,
+                            "total_bytes": total,
+                            "files_done": int(item.get("file_count", 1)),
+                            "elapsed": elapsed,
+                            "speed": total / elapsed,
+                        }
+                pub_update = {
+                    "target_ip": item.get("target_ip", "*"),
+                    "target_client_id": item.get("target_client_id", ""),
+                    "item_id": item_id,
+                    "action": "completed",
+                    "item": self._public_web_inbox_item(item),
+                }
+            elif act == "dismiss":
+                if key:
+                    item.setdefault("dismissed_by", set()).add(key)
+                if clean_ip:
+                    item.setdefault("dismissed_by", set()).add(clean_ip)
+                if item.get("target_ip") != "*":
+                    item["status"] = "dismissed" if item.get("kind") == "text" else item.get("status", "dismissed")
+                pub_update = {
+                    "target_ip": clean_ip or item.get("target_ip", "*"),
+                    "target_client_id": clean_cid or item.get("target_client_id", ""),
+                    "item_id": item_id,
+                    "action": "dismissed",
+                }
+            else:
+                return {"ok": False, "error": f"Unknown action: {act}"}
+        with self._lock:
+            save_web_inbox(self._web_inbox_path, self._web_inbox)
+        if done_payload:
+            self._on_transfer_event("done", done_payload)
+        if toast_info:
+            self.notify_toast(*toast_info)
+        if pub_update:
+            self.web_events.publish("inbox_updated", pub_update)
+        return {"ok": True, "action": act}
 
     def send_clipboard(self, host: str, port: int, text: str, pin: str = "") -> dict:
         session = self._get_session_for(host, port)
@@ -1565,6 +2735,8 @@ class CopyFiEngine:
                 self._history = self._history[:MAX_HISTORY]
                 self._save_history()
             self.jobs.remove(tid)
+            if rec.get("transport") == "web":
+                self._clear_web_client_transfer(rec.get("peer_host", ""))
             self.events.publish("transfer_done", dict(rec))
             if rec.get("status") == "completed":
                 direction = "Received" if rec.get("direction") == "incoming" else "Sent"
@@ -1626,6 +2798,116 @@ class CopyFiEngine:
     # ------------------------------------------------------------------
     # OS Integration Helpers
     # ------------------------------------------------------------------
+
+    def get_effective_receive_dir(self) -> str:
+        """Return the currently selected/most recent incoming destination folder, falling back to default receive_dir."""
+        with self._lock:
+            for t in reversed(list(self._active_transfers.values())):
+                if t.get("direction") == "incoming" and t.get("dest_dir"):
+                    return str(t["dest_dir"])
+            if self._last_receive_dir:
+                return self._last_receive_dir
+            for h in self._history:
+                if h.get("direction") == "incoming" and h.get("dest_dir"):
+                    return str(h["dest_dir"])
+        for j in self.jobs.list_resumable():
+            if j.get("direction") == "incoming" and j.get("dest_dir"):
+                return str(j["dest_dir"])
+        return str(self.config.get("receive_dir", ""))
+
+    # ------------------------------------------------------------------
+    # Disk Cloning & Partition Sizing
+    # ------------------------------------------------------------------
+
+    def plan_disk_clone(
+        self,
+        source_disk_number: int,
+        dest_disk_number: int,
+        selected_part_ids: Optional[List[str]] = None,
+        mode: str = "proportional",
+        manual_sizes: Optional[Dict[str, int]] = None,
+    ) -> dict:
+        from .cloner import compute_clone_layout, find_disk
+        disks = list_physical_disks(force_refresh=False)
+        src = find_disk(disks, source_disk_number)
+        dst = find_disk(disks, dest_disk_number)
+        if not src:
+            raise ValueError(f"Source disk {source_disk_number} not found.")
+        if not dst:
+            raise ValueError(f"Destination disk {dest_disk_number} not found.")
+        return compute_clone_layout(src, dst, selected_part_ids=selected_part_ids, mode=mode, manual_sizes=manual_sizes)
+
+    def _maybe_send_email_alert(self, kind: str, data: dict) -> None:
+        if kind != "done":
+            return
+        ec = self.config.get("email_settings") or {}
+        if not ec.get("enabled"):
+            return
+        status = str(data.get("status") or "")
+        if status == "completed" and not ec.get("send_on_success", True):
+            return
+        if status == "failed" and not ec.get("send_on_failure", True):
+            return
+        if status not in ("completed", "failed"):
+            return
+        dev = str(self.config.get("device_name") or "CopyFi")
+        subj = f"[CopyFi {status.upper()}] {data.get('peer_name') or data.get('current_file') or data.get('kind', 'Task')} on {dev}"
+        body = (
+            f"Device: {dev}\n"
+            f"Status: {status}\n"
+            f"Task: {data.get('peer_name') or data.get('current_file') or data.get('kind')}\n"
+            f"Details: {data.get('error') or data.get('current_file') or 'Completed'}\n"
+            f"Data: {format_bytes(data.get('bytes_done') or 0)} ({data.get('files_done') or 0} file(s))\n"
+        )
+        send_email_async(
+            ec, subj, body,
+            on_result=lambda ok, msg: self.add_log("ok" if ok else "error", f"Email alert: {msg}"),
+        )
+
+    def _on_clone_event(self, kind: str, data: dict) -> None:
+        self._on_transfer_event(kind, data)
+        self._maybe_send_email_alert(kind, data)
+        if kind == "done":
+            self.events.publish("state_hint", {"reason": "disks_updated"})
+
+    def _on_image_event(self, kind: str, data: dict) -> None:
+        self._on_transfer_event(kind, data)
+        self._maybe_send_email_alert(kind, data)
+        if kind == "done":
+            self.events.publish("images_updated", {
+                "images": self.imager.list_images(),
+                "definitions": self.imager.list_definitions(),
+                "schedules": self.imager.list_schedules(),
+            })
+
+    def unallocate_disk(self, dest_disk_number: int, confirm_erase: bool = False) -> dict:
+        if not confirm_erase:
+            raise ValueError("Explicit Yes confirmation is required before erasing partitions.")
+        from .cloner import start_unallocate_disk
+        return start_unallocate_disk(self.data_dir, dest_disk_number, self._on_clone_event)
+
+    def execute_disk_clone(
+        self,
+        source_disk_number: int,
+        dest_disk_number: int,
+        selected_part_ids: List[str],
+        mode: str = "proportional",
+        manual_sizes: Optional[Dict[str, int]] = None,
+        confirm_erase: bool = False,
+        options: Optional[dict] = None,
+    ) -> dict:
+        from .cloner import start_disk_clone
+        return start_disk_clone(
+            data_dir=self.data_dir,
+            source_disk_number=source_disk_number,
+            dest_disk_number=dest_disk_number,
+            selected_part_ids=selected_part_ids,
+            mode=mode,
+            manual_sizes=manual_sizes,
+            confirm_erase=confirm_erase,
+            on_event=self._on_clone_event,
+            options=options,
+        )
 
     def open_path(self, path: str, select_file: bool = False) -> bool:
         return open_in_explorer(path, select_file=select_file)

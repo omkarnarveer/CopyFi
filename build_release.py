@@ -13,7 +13,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.0.0"
+sys.path.insert(0, str(ROOT))
+from copyfi import APP_VERSION as VERSION  # noqa: E402
 
 
 def main() -> int:
@@ -25,10 +26,18 @@ def main() -> int:
     build_dir = ROOT / "build"
     stage_payload = ROOT / "build_payload"
 
-    for d in (release_dir, dist_dir, build_dir, stage_payload):
+    for d in (dist_dir, build_dir, stage_payload):
         if d.exists():
             shutil.rmtree(d, ignore_errors=True)
+    # Preserve release/CopyFi_data (user settings, shares, known phones, history)
     release_dir.mkdir(parents=True, exist_ok=True)
+    for child in list(release_dir.iterdir()):
+        if child.name.lower() == "copyfi_data":
+            continue
+        if child.is_dir():
+            shutil.rmtree(child, ignore_errors=True)
+        else:
+            child.unlink(missing_ok=True)
 
     # 2. Build main CopyFi.exe (Portable single-file binary)
     app_cmd = [
@@ -47,7 +56,7 @@ def main() -> int:
         "--exclude-module", "flask", "--exclude-module", "flask_socketio",
         "--exclude-module", "socketio", "--exclude-module", "engineio",
         "--exclude-module", "werkzeug", "--exclude-module", "jinja2",
-        "--exclude-module", "PIL",
+        "--exclude-module", "PIL", "--exclude-module", "tkinter",
         str(ROOT / "main.py"),
     ]
     print("=== Building CopyFi.exe (Portable) ===")
@@ -90,7 +99,7 @@ def main() -> int:
         "--exclude-module", "matplotlib", "--exclude-module", "numpy",
         "--exclude-module", "pandas", "--exclude-module", "scipy",
         "--exclude-module", "flask", "--exclude-module", "werkzeug",
-        "--exclude-module", "PIL",
+        "--exclude-module", "PIL", "--exclude-module", "tkinter",
         str(ROOT / "setup_wizard.py"),
     ]
     print("=== Building CopyFi-Setup-v1.0.0.exe (Installer) ===")

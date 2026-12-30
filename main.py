@@ -46,9 +46,32 @@ def main(argv=None) -> int:
     parser.add_argument("--browser", action="store_true", help="Open CopyFi UI in browser app mode instead of WebView")
     parser.add_argument("--minimized", action="store_true", help="Start hidden in the Windows system tray")
     parser.add_argument("--port", type=int, default=0, help="Override LAN/WebDAV share port for this session")
+    parser.add_argument("--run-definition", type=str, default="", help="Execute a saved backup definition headlessly and exit")
     args = parser.parse_args(argv)
 
     engine = CopyFiEngine()
+    if args.run_definition:
+        done_ev = threading.Event()
+        result = {"ok": False, "status": "failed"}
+
+        def _watch(kind: str, data: dict) -> None:
+            if kind == "done" and str(data.get("transfer_id") or "").startswith("img-"):
+                result["ok"] = data.get("status") == "completed"
+                result["status"] = str(data.get("status") or "failed")
+                result["error"] = str(data.get("error") or "")
+                done_ev.set()
+
+        orig_cb = engine.imager._on_event
+        engine.imager._on_event = lambda k, d: (orig_cb(k, d), _watch(k, d))
+        try:
+            engine.imager.run_definition(args.run_definition)
+            done_ev.wait(timeout=6 * 3600)
+            print(f"{APP_NAME} backup {args.run_definition}: {result['status']} {result.get('error', '')}".strip())
+            return 0 if result["ok"] else 1
+        except Exception as exc:
+            print(f"{APP_NAME} backup failed: {exc}")
+            return 1
+
     if args.port and 1024 <= args.port <= 65535:
         engine.config.update({"share_port": args.port})
     engine.start()
@@ -121,7 +144,7 @@ def main(argv=None) -> int:
                     tooltip=f"{APP_NAME} v{APP_VERSION} — Running in background",
                     on_show=show_window,
                     on_exit=quit_app,
-                    on_open_recv=lambda: engine.open_path(str(engine.config.get("receive_dir"))),
+                    on_open_recv=lambda: engine.open_path(engine.get_effective_receive_dir()),
                     on_pause_all=lambda: engine.pause_all_transfers(),
                     on_resume_all=lambda: engine.resume_all_transfers(),
                 )
