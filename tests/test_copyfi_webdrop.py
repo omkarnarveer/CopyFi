@@ -21,7 +21,9 @@ from copyfi.engine import CopyFiEngine
 from copyfi.local_api import LocalControlHandler, LocalControlServer
 from copyfi.mdns import _decode_dns_name, build_a_response, sanitize_mdns_label
 from copyfi.net_diag import diagnose_lan_access
+from copyfi.security_policy import DeviceRefRegistry, LoopbackRequestGuard, RateLimiter, SensitiveDataRedactor
 from copyfi.server import LanShareHandler, LanThreadingHTTPServer
+from copyfi.single_instance import SingleInstanceGuard
 from copyfi.utils import default_config
 from copyfi.zip_stream import ZipStoredStream
 
@@ -101,6 +103,76 @@ def test_defaults_and_mdns_and_zipstream() -> None:
     print("test_defaults_and_mdns_and_zipstream OK")
 
 
+def test_security_policy_primitives() -> None:
+    redactor = SensitiveDataRedactor()
+    sample = "Failed http://192.168.1.6:38526/?pin=123456 on AA:BB:CC:DD:EE:FF \\\\192.168.1.6@38526\\DavWWWRoot\\x TCP 38526 C:\\Users\\Alice\\file AES-256-GCM DH-2048 HMAC-SHA256 SHA-256 DPAPI WebDAV mDNS"
+    cleaned = redactor.redact(sample)
+    for forbidden in ("192.168.1.6", "38526", "123456", "AA:BB:CC:DD:EE:FF", "Alice", "DavWWWRoot", "AES-256-GCM", "DH-2048", "HMAC-SHA256", "SHA-256", "DPAPI", "WebDAV", "mDNS"):
+        assert forbidden not in cleaned, (forbidden, cleaned)
+
+    # UI files must maintain pure abstraction (no crypto/protocol/tool names or raw IP/port leaks)
+    import re
+    ui_forbidden = re.compile(
+        r"\b(?:AES-?256(?:-GCM)?|AES-?GCM|HMAC(?:-SHA256)?|SHA-?256|DH-?2048|PBKDF2|DPAPI|STARTTLS|SSL\s*/\s*TLS|OpenSSL|WebDAV|mDNS|RFCOMM|chkdsk|oscdimg|winre\.wim|DISM|IMAPI2|sqlcmd|PhysicalDrive)\b|\b192\.168\.\d+\.\d+\b|\b3852[56]\b",
+        re.IGNORECASE,
+    )
+    for fname in ("index.html", "app.js", "webdrop.html", "webdrop.js"):
+        txt = (ROOT / "copyfi" / "web" / fname).read_text(encoding="utf-8")
+        # Ignore internal comments, route paths, and backend enum values; inspect all user-facing strings & markup
+        if fname.endswith(".js"):
+            txt = re.sub(r"//.*", "", txt)
+            txt = txt.replace('"/api/open/webdav"', '""').replace('"starttls"', '""')
+        else:
+            txt = txt.replace('value="starttls"', "")
+        m = ui_forbidden.search(txt)
+        assert m is None, f"Leaked technical term '{m.group(0)}' in {fname}"
+
+    # SingleInstanceGuard prevents duplicates and delivers authenticated wake signal
+    with tempfile.TemporaryDirectory() as tmp:
+        woke = threading.Event()
+        g1 = SingleInstanceGuard(state_dir=Path(tmp))
+        g1.MUTEX_NAME = f"Local\\CopyFi_Test_Mutex_{time.time_ns()}"
+        assert g1.acquire(on_activate=woke.set) is True
+        g2 = SingleInstanceGuard(state_dir=Path(tmp))
+        g2.MUTEX_NAME = g1.MUTEX_NAME
+        assert g2.acquire() is False
+        assert woke.wait(timeout=2.0) is True
+        g1.release()
+        g3 = SingleInstanceGuard(state_dir=Path(tmp))
+        g3.MUTEX_NAME = g1.MUTEX_NAME
+        assert g3.acquire() is True
+        g3.release()
+
+    limiter = RateLimiter(max_attempts=5, window_seconds=60.0, lockout_seconds=60.0)
+    for i in range(4):
+        ok, _ = limiter.check("k")
+        assert ok is True
+        locked, _ = limiter.record_failure("k")
+        assert locked is False
+    locked, retry = limiter.record_failure("k")
+    assert locked is True and retry >= 1
+    ok, retry2 = limiter.check("k")
+    assert ok is False and retry2 >= 1
+    limiter.record_success("k")
+    assert limiter.check("k")[0] is True
+
+    reg = DeviceRefRegistry()
+    ref1 = reg.register("peer:abc", {"ip": "10.0.0.5", "port": 38526})
+    ref2 = reg.register("peer:abc", {"ip": "10.0.0.6", "port": 38526})
+    assert ref1 == ref2 and ref1.startswith("dref_")
+    assert reg.resolve(ref1)["ip"] == "10.0.0.6"
+    assert reg.resolve("dref_missing") is None
+
+    guard = LoopbackRequestGuard(12345)
+    assert guard.validate_host("127.0.0.1:12345") is True
+    assert guard.validate_host("evil.example:12345") is False
+    assert guard.validate_origin("http://127.0.0.1:12345") is True
+    assert guard.validate_origin("http://evil.example") is False
+    assert guard.validate_csrf(guard.csrf_token) is True
+    assert guard.validate_csrf("wrong") is False
+    print("test_security_policy_primitives OK")
+
+
 def test_end_to_end_server() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -138,6 +210,7 @@ def test_end_to_end_server() -> None:
 
         lan_base = f"http://127.0.0.1:{lan_port}"
         loc_base = f"http://127.0.0.1:{loc_port}"
+        loc_hdrs = {"X-CopyFi-Token": loc.session_token}
         phone_hdrs = {
             "X-CopyFi-Client": "Omkar%20iPhone",
             "X-CopyFi-Client-Id": "cid-test-ios-1",
@@ -145,10 +218,22 @@ def test_end_to_end_server() -> None:
         }
 
         try:
-            # 1. Static files, no-store headers, ui_version injection
+            # 1. Static files, no-store headers, strict CSP, meta ui_version (zero inline script)
             code, hdrs, html_raw = _req(f"{lan_base}/", headers=phone_hdrs)
-            assert code == 200 and b"__COPYFI_UI_VER__" in html_raw and b"/webdrop.js?v=" in html_raw
+            assert code == 200 and b'name="copyfi-ui-ver"' in html_raw and b"/webdrop.js?v=" in html_raw
+            assert b"__COPYFI_UI_VER__" not in html_raw
+            assert b"<script>" not in html_raw
             assert "no-store" in hdrs.get("Cache-Control", "")
+            assert "script-src 'self'" in hdrs.get("Content-Security-Policy", "")
+            assert hdrs.get("X-Content-Type-Options") == "nosniff"
+            assert hdrs.get("X-Frame-Options") == "DENY"
+            assert hdrs.get("Referrer-Policy") == "no-referrer"
+            assert hdrs.get("Cross-Origin-Resource-Policy") == "same-origin"
+            assert hdrs.get("Access-Control-Allow-Origin") != "*"
+
+            ocode, ohdrs, _ = _req(f"{lan_base}/api/web/info", method="OPTIONS", headers=phone_hdrs)
+            assert ocode == 204 and "Access-Control-Allow-Origin" not in ohdrs
+
             for p, marker in [
                 ("/webdrop.css", b".mode-switch"),
                 ("/webdrop.js", b"PARALLEL_CHUNKS"),
@@ -156,9 +241,57 @@ def test_end_to_end_server() -> None:
             ]:
                 c, h, r = _req(f"{lan_base}{p}", headers=phone_hdrs)
                 assert c == 200 and marker in r and "no-store" in h.get("Cache-Control", "")
-            info = json.loads(_req(f"{lan_base}/api/info", headers=phone_hdrs)[2])
-            assert info["ui_version"].encode("utf-8") in html_raw
-            assert "mdns_host" in info and "https_active" in info
+
+            # Browser /api/info and /api/web/info must omit sensitive identifiers
+            for ep in ("/api/web/info", "/api/info"):
+                c, _, raw = _req(f"{lan_base}{ep}", headers=phone_hdrs)
+                assert c == 200
+                info = json.loads(raw)
+                assert info["ui_version"].encode("utf-8") in html_raw
+                assert "https_active" in info
+                for leaked_key in ("host", "share_port", "device_id", "bt_addr", "mdns_host", "mdns_url", "pin_code"):
+                    assert leaked_key not in info, (ep, leaked_key, info)
+
+            # CopyFi desktop UA on /api/info still supports LAN discovery protocol
+            c, _, raw = _req(f"{lan_base}/api/info", headers={"User-Agent": "CopyFi/1.0.0"})
+            assert c == 200
+            disco = json.loads(raw)
+            assert "host" in disco and "share_port" in disco and "device_id" in disco
+
+            # Desktop index.html CSP + meta tags (zero inline script) & CSRF / Origin / Host guards
+            dc, dh, dhtml = _req(f"{loc_base}/")
+            assert dc == 200 and b'name="copyfi-ui-ver"' in dhtml and b'name="copyfi-csrf"' in dhtml
+            assert b"<script>" not in dhtml
+            assert "script-src 'self'" in dh.get("Content-Security-Policy", "")
+            assert _req(f"{loc_base}/api/logs/clear", method="POST", body={})[0] == 403  # missing CSRF token
+            assert _req(f"{loc_base}/api/logs/clear", method="POST", body={}, headers={**loc_hdrs, "Origin": "http://evil.example"})[0] == 403
+            assert _req(f"{loc_base}/api/state", headers={"Host": "evil.example"})[0] == 403
+
+            # /api/state and /api/qr/meta must omit sensitive network & secret fields
+            sc, _, sraw = _req(f"{loc_base}/api/state")
+            assert sc == 200
+            st_obj = json.loads(sraw)
+            for secret_k in ("pin_code", "bind_interface"):
+                assert secret_k not in st_obj["config"], secret_k
+            assert "data_dir" not in st_obj["system"]
+            for net_k in ("primary_ip", "share_port", "web_url", "webdav_url", "webdav_linux", "mdns_url", "last_scan_subnet"):
+                assert net_k not in st_obj["network"], net_k
+            qc, _, qraw = _req(f"{loc_base}/api/qr/meta")
+            assert qc == 200
+            q_obj = json.loads(qraw)
+            assert "url" not in q_obj and "token" not in q_obj and "<svg" in q_obj.get("svg", "")
+
+            # PIN verification sets HttpOnly; SameSite=Strict cookie & rate-limits brute force
+            eng.config.update({"require_pin": True, "pin_code": "654321"})
+            pc, ph, _ = _req(f"{lan_base}/api/pin/verify", method="POST", body={"pin": "654321"}, headers=phone_hdrs)
+            assert pc == 200
+            set_cookie = ph.get("Set-Cookie", "")
+            assert "HttpOnly" in set_cookie and "SameSite=Strict" in set_cookie
+            for _ in range(5):
+                fc, fh, _ = _req(f"{lan_base}/api/pin/verify", method="POST", body={"pin": "000000"}, headers=phone_hdrs)
+            assert fc == 429 and int(fh.get("Retry-After", "0")) >= 1
+            lan.pin_limiter.record_success("127.0.0.1")
+            eng.config.update({"require_pin": False})
 
             # 2. SSE live events check
             sse_events = []
@@ -190,7 +323,7 @@ def test_end_to_end_server() -> None:
                 "target_name": "Omkar iPhone",
                 "paths": [str(src_dir)],
                 "message": "Trip photos",
-            })
+            }, headers=loc_hdrs)
             assert code == 200
             sent = json.loads(raw)
             assert sent["status"] == "scanning"
@@ -233,7 +366,7 @@ def test_end_to_end_server() -> None:
             assert eng.get_web_inbox_item(item_id, "127.0.0.1", "cid-test-ios-1")["status"] == "completed"
 
             # 6. Persistence across engine restart (pending text push survives!)
-            code, _, raw = _req(f"{loc_base}/api/webclient/send_clipboard", method="POST", body={"target_ip": "*", "text": "https://copyfi.local/persist"})
+            code, _, raw = _req(f"{loc_base}/api/webclient/send_clipboard", method="POST", body={"target_ip": "*", "text": "https://copyfi.local/persist"}, headers=loc_hdrs)
             txt_id = json.loads(raw)["item_id"]
             eng2 = CopyFiEngine()
             eng2.reinit_storage(data_dir)
@@ -241,11 +374,15 @@ def test_end_to_end_server() -> None:
             assert any(x["id"] == txt_id and x["text"] == "https://copyfi.local/persist" for x in reloaded)
             eng.decide_web_inbox_item(txt_id, "dismiss", "127.0.0.1", "cid-test-ios-1")
 
-            # 7. Rename trusted phone persisted across IP change
-            code, _, _ = _req(f"{loc_base}/api/webclient/rename", method="POST", body={"client_id": "cid-test-ios-1", "custom_name": "Omkar Main iPhone"})
+            # 7. Rename trusted phone persisted across IP change + instant SSE disconnect detection
+            code, _, _ = _req(f"{loc_base}/api/webclient/rename", method="POST", body={"client_id": "cid-test-ios-1", "custom_name": "Omkar Main iPhone"}, headers=loc_hdrs)
             assert code == 200
             eng.record_web_client("192.168.1.99", name="iPhone", user_agent="iPhone", client_id="cid-test-ios-1")
             assert any(c["name"] == "Omkar Main iPhone" for c in eng.list_web_clients() if c["ip"] == "192.168.1.99")
+            eng.register_web_sse("192.168.1.99", "cid-test-ios-1")
+            eng.unregister_web_sse("192.168.1.99", "cid-test-ios-1", grace_seconds=0.25)
+            time.sleep(0.5)
+            assert all(c["ip"] != "192.168.1.99" for c in eng.list_web_clients())
 
             # 8. RW share nested folder upload + RO 403 + SSE shares_updated
             s_rw = eng.add_share(str(share_rw), name="DropRW", access="full")
@@ -280,13 +417,14 @@ def test_end_to_end_server() -> None:
             stranger_hdrs = {"X-CopyFi-Client": "Guest", "X-CopyFi-Client-Id": "cid-guest-9", "User-Agent": "Android"}
             code, _, raw = _req(f"{lan_base}/api/shares?cid=cid-guest-9", headers=stranger_hdrs)
             assert code == 403 and json.loads(raw).get("approval_required") is True
-            assert _req(f"{loc_base}/api/webclient/approval/decide", method="POST", body={"client_id": "cid-guest-9", "approved": True, "trust": True})[0] == 200
+            assert _req(f"{loc_base}/api/webclient/approval/decide", method="POST", body={"client_id": "cid-guest-9", "approved": True, "trust": True}, headers=loc_hdrs)[0] == 200
             assert _req(f"{lan_base}/api/shares?cid=cid-guest-9", headers=stranger_hdrs)[0] == 200
             eng.config.update({"require_web_approval": False})
 
-            # 11. Share All Drives duplicate route bug check (ensure access param respected via unit check)
+            # 11. Share All Drives duplicate route bug check & net_diag redaction
             diag = diagnose_lan_access(lan_port, 38525)
             assert diag["ok"] is True
+            assert "share_port" not in diag and "discovery_port" not in diag
 
             # Verify no duplicate /api/shares/all_drives handler left in local_api.py
             local_src = (ROOT / "copyfi" / "local_api.py").read_text(encoding="utf-8")
@@ -302,5 +440,6 @@ def test_end_to_end_server() -> None:
 
 if __name__ == "__main__":
     test_defaults_and_mdns_and_zipstream()
+    test_security_policy_primitives()
     test_end_to_end_server()
     print("\nALL_TESTS_PASSED")

@@ -57,7 +57,7 @@
         <div class="menu-pop hidden" id="menu-share">
           <button data-cmd="pair">Step 1: Pair &amp; Connect…</button>
           <button data-cmd="share">Step 2: Share Selected Items…</button>
-          <button data-cmd="share-all-drives">Expose All Drives (WebDAV Read-Only)</button>
+          <button data-cmd="share-all-drives">Share All Drives (Read-Only)</button>
         </div>
       </div>
       <div class="menu-wrap">
@@ -71,14 +71,14 @@
         <button class="menu-btn" data-menu="tools">Tools</button>
         <div class="menu-pop hidden" id="menu-tools">
           <button data-cmd="scan-lan">Scan Wi-Fi / LAN Network</button>
-          <button data-cmd="connect-ip">Connect by IP Address…</button>
+          <button data-cmd="connect-ip">Connect by Hostname / Address…</button>
           <button data-cmd="scan-bt">Scan Bluetooth Devices</button>
           <button data-cmd="bt-send">Windows Bluetooth Send Wizard</button>
           <button data-cmd="bt-recv">Windows Bluetooth Receive Wizard</button>
           <hr />
           <button data-cmd="firewall">Allow in Windows Firewall…</button>
           <button data-cmd="rescue-media">Create Rescue Media (USB / ISO)…</button>
-          <button data-cmd="sys-tools">System Tools (FFU / CD-DVD / SQL)…</button>
+          <button data-cmd="sys-tools">System Tools (Disk Image / Optical / DB)…</button>
           <button data-cmd="restart-admin">Restart CopyFi as Administrator…</button>
           <hr />
           <button data-cmd="defaults">Settings / Defaults…</button>
@@ -87,7 +87,7 @@
       <div class="menu-wrap">
         <button class="menu-btn" data-menu="help">Help</button>
         <div class="menu-pop hidden" id="menu-help">
-          <button data-cmd="tab-shared">Cross-OS File Explorer Guide (WebDAV)</button>
+          <button data-cmd="tab-shared">File Explorer Sharing Guide</button>
           <button data-cmd="about">About CopyFi v1.0</button>
         </div>
       </div>
@@ -98,7 +98,7 @@
 
     <!-- Classic Icon Toolbar -->
     <div class="toolbar">
-      <button class="tb-btn" data-cmd="pair" id="tbPair" title="Step 1: Acquire secure DH-2048 pairing & connection">
+      <button class="tb-btn" data-cmd="pair" id="tbPair" title="Step 1: Acquire secure pairing & connection">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
         <span>Pair</span>
       </button>
@@ -128,7 +128,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Defaults</span>
       </button>
-      <button class="tb-btn" data-cmd="rescue-media" id="tbRescue" title="Create Bootable Windows Recovery USB or ISO (WinRE + CopyFi)">
+      <button class="tb-btn" data-cmd="rescue-media" id="tbRescue" title="Create Bootable Recovery USB or ISO">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><line x1="12" y1="3" x2="12" y2="8.5"/><line x1="12" y1="15.5" x2="12" y2="21"/><line x1="3" y1="12" x2="8.5" y2="12"/><line x1="15.5" y1="12" x2="21" y2="12"/></svg>
         <span>Rescue</span>
       </button>
@@ -136,7 +136,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
         <span>Firewall</span>
       </button>
-      <button class="tb-btn" data-cmd="tab-explorer" title="Open Web Drop QR code & Cross-OS WebDAV Explorer URLs">
+      <button class="tb-btn" data-cmd="tab-explorer" title="Open Phone QR code & File Explorer share links">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         <span>Help / QR</span>
       </button>
@@ -201,7 +201,7 @@
             </button>
             <button class="task-link" data-cmd="connect-ip">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
-              <span>Connect by IP address…</span>
+              <span>Connect by address…</span>
             </button>
             <button class="task-link" data-cmd="tab-explorer">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zm4 4h3v3h-3z"/></svg>
@@ -356,14 +356,14 @@
 
           <div class="exp-grid" style="margin-top:20px;">
             <div class="panel-box">
-              <h3>Open Shared Drives in Any OS File Explorer (WebDAV)</h3>
+              <h3>Open Shared Drives in Any OS File Explorer</h3>
               <div class="copy-grid">
                 <span class="muted-inline">Windows Explorer:</span>
-                <div class="copy-line"><code id="davWinUrl">—</code><button class="win-btn" data-copy-el="davWinUrl">Copy</button></div>
+                <div class="copy-line"><code id="davWinUrl">Hidden for privacy</code><button type="button" class="win-btn" data-copy-target="explorer_win">Copy</button></div>
                 <span class="muted-inline">macOS Finder (Cmd+K):</span>
-                <div class="copy-line"><code id="davMacUrl">—</code><button class="win-btn" data-copy-el="davMacUrl">Copy</button></div>
+                <div class="copy-line"><code id="davMacUrl">Hidden for privacy</code><button type="button" class="win-btn" data-copy-target="explorer_mac">Copy</button></div>
                 <span class="muted-inline">Linux Files (Nautilus):</span>
-                <div class="copy-line"><code id="davLinuxUrl">—</code><button class="win-btn" data-copy-el="davLinuxUrl">Copy</button></div>
+                <div class="copy-line"><code id="davLinuxUrl">Hidden for privacy</code><button type="button" class="win-btn" data-copy-target="explorer_linux">Copy</button></div>
               </div>
               <div class="inline-row" style="margin-top:12px;">
                 <select id="allDrivesAccessSel" class="win-input" title="Default access level for Share All Drives">
@@ -402,7 +402,7 @@
           <div class="section-bar">
             <div>
               <strong>Existing Backup Images (.cfimg)</strong>
-              <div class="muted-inline">Verify SHA-256 / AES-256-GCM integrity, browse destination folder, or restore files &amp; partitions.</div>
+              <div class="muted-inline">Verify backup integrity, browse destination folder, or restore files &amp; partitions.</div>
             </div>
             <div class="inline-row">
               <button class="win-btn" data-cmd="scan-images">Scan Folder…</button>
@@ -468,12 +468,12 @@
           <div class="section-bar">
             <div><strong>Wi-Fi &amp; LAN Devices</strong> <span class="muted-inline">(Step 1: Pair &amp; Connect before sharing or receiving)</span></div>
             <div class="inline-row">
-              <button class="win-btn" data-cmd="connect-ip">Connect IP…</button>
+              <button class="win-btn" data-cmd="connect-ip">Connect Address…</button>
               <button class="win-btn primary" data-cmd="scan-lan">Scan Network</button>
             </div>
           </div>
           <table class="classic-table">
-            <thead><tr><th>Device Name</th><th>IP : Port</th><th>Status</th><th>Action</th></tr></thead>
+            <thead><tr><th>Device Name</th><th>Type</th><th>Status</th><th>Action</th></tr></thead>
             <tbody id="lanPeersTbody"></tbody>
           </table>
 
@@ -487,7 +487,7 @@
           </div>
           <div id="netDiagBox" class="space-summary hidden" style="margin-bottom:8px;"></div>
           <table class="classic-table">
-            <thead><tr><th>Device / Type</th><th>IP Address</th><th>MAC</th><th>Status</th><th>Action</th></tr></thead>
+            <thead><tr><th>Device / Type</th><th>Category</th><th>Status</th><th>Action</th></tr></thead>
             <tbody id="allLanTbody"></tbody>
           </table>
 
@@ -500,7 +500,7 @@
             </div>
           </div>
           <table class="classic-table">
-            <thead><tr><th>Device Name</th><th>Address</th><th>Type / Status</th><th>Action</th></tr></thead>
+            <thead><tr><th>Device Name</th><th>Type / Status</th><th>Action</th></tr></thead>
             <tbody id="btDevicesTbody"></tbody>
           </table>
         </section>
@@ -534,7 +534,7 @@
     <footer class="statusbar">
       <span id="sbLan">LAN: Ready</span>
       <span class="sb-sep">|</span>
-      <span id="sbEnc">Encryption: AES-256-GCM</span>
+      <span id="sbEnc">Security: Encrypted</span>
       <span class="sb-sep">|</span>
       <span id="sbBt">Bluetooth: Checking…</span>
       <span class="sb-sep">|</span>
@@ -551,10 +551,10 @@
     <div class="win-modal wide hidden" id="modalPairSelect">
       <div class="wm-head">Step 1: Pair &amp; Connect with a Device</div>
       <div class="wm-body">
-        <p class="muted-inline">All devices discovered on the same Wi-Fi/LAN network are listed below. CopyFi PCs pair via secure DH-2048; phones/tablets can connect via Web Drop QR without installing an app.</p>
+        <p class="muted-inline">All devices discovered on the same local network are listed below. CopyFi PCs use verified pairing; phones/tablets can connect via QR code without installing an app.</p>
         <div class="inline-row" style="margin-bottom:8px;">
-          <input type="text" class="win-input" id="pairManualIp" placeholder="Or enter IP address (e.g. 192.168.1.25:38526)" style="flex:1;" />
-          <button class="win-btn" id="btnPairConnectIp">Connect IP</button>
+          <input type="text" class="win-input" id="pairManualIp" placeholder="Or enter peer hostname / address" autocomplete="off" style="flex:1;" />
+          <button class="win-btn" id="btnPairConnectIp">Connect</button>
           <button class="win-btn primary" id="btnPairScanNow" data-cmd="scan-lan">Scan Wi-Fi</button>
         </div>
         <div id="pairScanStatus" class="pair-scan-status">Scanning Wi-Fi / LAN…</div>
@@ -574,7 +574,7 @@
         <div class="sas-panel">
           <div class="muted-inline">Verify this 6-digit code matches the other device:</div>
           <div class="sas-big" id="hsInCode">000-000</div>
-          <div class="muted-inline" id="hsInEnc">AES-256-GCM Encrypted Session</div>
+          <div class="muted-inline" id="hsInEnc">End-to-End Encrypted Session</div>
         </div>
         <div class="role-box">
           <strong>Permitted Actions:</strong>
@@ -638,8 +638,8 @@
         <p style="margin-top:0;">CopyFi opens remote shared drives directly in <strong>Windows File Explorer</strong> (not a browser page).</p>
         <p class="muted-inline">Windows' built-in <strong>WebClient</strong> service is currently stopped on this PC. Click <strong>Enable Explorer Access</strong> once (UAC prompt) to view and read/write shared drives in File Explorer:</p>
         <div class="copy-line" style="margin:10px 0;">
-          <code id="wcUncPath">—</code>
-          <button class="win-btn" data-copy-el="wcUncPath">Copy</button>
+          <code id="wcUncPath">Hidden for privacy</code>
+          <button type="button" class="win-btn" id="btnWcCopyPath">Copy Link</button>
         </div>
         <div id="wcStatusMsg" class="muted-inline"></div>
       </div>
@@ -701,8 +701,8 @@
               <select class="win-input" id="setBindInterface"></select>
             </div>
             <div class="field-blk">
-              <label>Share / WebDAV Port (TCP)</label>
-              <input type="number" class="win-input" id="setSharePort" min="1024" max="65535" />
+              <label>Advanced Connection Override (Optional)</label>
+              <input type="password" class="win-input" id="setSharePort" min="1024" max="65535" placeholder="Automatic" autocomplete="off" />
             </div>
             <div class="field-blk">
               <label>File Conflict Policy</label>
@@ -721,19 +721,20 @@
             <label class="chk-line"><input type="checkbox" id="setRunInBg" checked /> Run in background (minimize to System Tray when closing window)</label>
             <label class="chk-line"><input type="checkbox" id="setDesktopNotify" checked /> Show popup notification when transfers finish or requests arrive</label>
             <label class="chk-line"><input type="checkbox" id="setRequireDestConfirm" checked /> Always ask receiver to choose destination path before receiving</label>
-            <label class="chk-line"><input type="checkbox" id="setBtEnabled" checked /> Enable Bluetooth RFCOMM listener</label>
+            <label class="chk-line"><input type="checkbox" id="setBtEnabled" checked /> Enable Bluetooth listener</label>
           </div>
         </div>
         <div class="def-panel" id="defpanel-security">
           <div class="settings-two">
-            <label class="chk-line"><input type="checkbox" id="setEncrypt" checked /> Encrypt CopyFi ↔ CopyFi transfers (AES-256-GCM)</label>
-            <label class="chk-line"><input type="checkbox" id="setRequireHandshake" checked /> Require verified handshake session tokens</label>
-            <label class="chk-line"><input type="checkbox" id="setVerifyChecksum" checked /> Verify SHA-256 checksum on completion</label>
-            <label class="chk-line"><input type="checkbox" id="setRequirePin" /> Require PIN for Web Drop / WebDAV / unpaired access</label>
+            <label class="chk-line"><input type="checkbox" id="setEncrypt" checked /> Encrypt device-to-device transfers</label>
+            <label class="chk-line"><input type="checkbox" id="setRequireHandshake" checked /> Require verified pairing sessions</label>
+            <label class="chk-line"><input type="checkbox" id="setVerifyChecksum" checked /> Verify file integrity on completion</label>
+            <label class="chk-line"><input type="checkbox" id="setRequirePin" /> Require PIN for Web Drop / shared Explorer / unpaired access</label>
             <div class="field-blk">
               <label>Access PIN</label>
               <div class="inline-row">
-                <input type="text" class="win-input" id="setPinCode" style="flex:1;" />
+                <input type="password" class="win-input" id="setPinCode" placeholder="Leave blank to keep current PIN" autocomplete="new-password" style="flex:1;" />
+                <button type="button" class="win-btn" id="btnTogglePin">Show</button>
                 <button type="button" class="win-btn" id="btnGenPin">Random</button>
               </div>
             </div>
@@ -744,19 +745,19 @@
             <label class="chk-line"><input type="checkbox" id="setQrDynamic" /> Enable Dynamic Rotating QR Code (auto-refreshes like WhatsApp Web)</label>
             <label class="chk-line"><input type="checkbox" id="setQrEmbedPin" /> Embed PIN in QR code URL (when PIN is required)</label>
             <label class="chk-line"><input type="checkbox" id="setWebApproval" /> Require one-tap PC approval for new phones</label>
-            <label class="chk-line"><input type="checkbox" id="setMdnsEnabled" checked /> Advertise local hostname (<code>copyfi.local</code> / mDNS)</label>
-            <label class="chk-line"><input type="checkbox" id="setHttpsEnabled" /> Enable local HTTPS (requires <code>cert.pem/key.pem</code> or OpenSSL)</label>
+            <label class="chk-line"><input type="checkbox" id="setMdnsEnabled" checked /> Advertise friendly local name</label>
+            <label class="chk-line"><input type="checkbox" id="setHttpsEnabled" /> Enable encrypted local web access (when certificate is available)</label>
             <div class="field-blk">
-              <label>Friendly Local Hostname URL (mDNS)</label>
-              <div class="copy-line"><code id="mdnsUrlText">—</code><button type="button" class="win-btn" data-copy-el="mdnsUrlText">Copy</button></div>
+              <label>Friendly Local Link</label>
+              <div class="copy-line"><code id="mdnsUrlText">Hidden for privacy</code><button type="button" class="win-btn" data-copy-target="local_link">Copy</button></div>
             </div>
             <div class="field-blk">
               <label>QR Refresh Interval (seconds, 10–120)</label>
               <input type="number" class="win-input" id="setQrRotateSec" min="10" max="120" value="30" style="max-width:120px;" />
             </div>
             <div class="field-blk">
-              <label>Current Web Drop URL</label>
-              <div class="copy-line"><code id="qrUrlText">—</code><button type="button" class="win-btn" data-copy-el="qrUrlText">Copy</button></div>
+              <label>Current Web Drop Link</label>
+              <div class="copy-line"><code id="qrUrlText">Hidden for privacy</code><button type="button" class="win-btn" data-copy-target="drop_link">Copy</button></div>
             </div>
           </div>
         </div>
@@ -803,8 +804,8 @@
               <input type="text" class="win-input" id="setBkComments" />
             </div>
             <label class="chk-line"><input type="checkbox" id="setBkRateEn" /> Enable imaging rate limiting</label>
-            <label class="chk-line"><input type="checkbox" id="setBkAutoVerify" checked /> Auto-verify image SHA-256 integrity after creation</label>
-            <label class="chk-line"><input type="checkbox" id="setBkVerifyFs" /> Verify source NTFS file system (chkdsk /scan) before imaging</label>
+            <label class="chk-line"><input type="checkbox" id="setBkAutoVerify" checked /> Auto-verify image integrity after creation</label>
+            <label class="chk-line"><input type="checkbox" id="setBkVerifyFs" /> Verify source drive health before imaging</label>
           </div>
         </div>
         <div class="def-panel" id="defpanel-clone">
@@ -812,9 +813,9 @@
           <p class="muted-inline">Note: Intelligent Copy is always used when the target partition is smaller than the source partition.</p>
           <label class="chk-line" style="font-weight:600;"><input type="radio" name="defCloneMode" value="intelligent" checked /> Perform an Intelligent Copy (skips unused space &amp; Recycle Bin)</label>
           <div class="opt-indent">
-            <label class="chk-line"><input type="checkbox" id="setClVerifyFs" /> Verify File System (read-only <code>chkdsk /scan</code> prior to cloning)</label>
-            <label class="chk-line"><input type="checkbox" id="setClRapidDelta" /> Rapid delta clone (incremental <code>/MIR</code> when destination layout matches)</label>
-            <label class="chk-line"><input type="checkbox" id="setClSsdTrim" checked /> Enable SSD TRIM (<code>Optimize-Volume -ReTrim</code> on SSD targets)</label>
+            <label class="chk-line"><input type="checkbox" id="setClVerifyFs" /> Verify File System (read-only health scan prior to cloning)</label>
+            <label class="chk-line"><input type="checkbox" id="setClRapidDelta" /> Rapid delta clone (incremental sync when destination layout matches)</label>
+            <label class="chk-line"><input type="checkbox" id="setClSsdTrim" checked /> Enable SSD optimization (on SSD targets)</label>
           </div>
           <label class="chk-line" style="font-weight:600;margin-top:10px;"><input type="radio" name="defCloneMode" value="forensic" /> Perform a Full / Forensic-Style Copy (includes Recycle Bin; filesystem-level on live Windows)</label>
         </div>
@@ -843,21 +844,21 @@
           </div>
         </div>
         <div class="def-panel" id="defpanel-email">
-          <div class="opt-heading">Email Notifications (SMTP · DPAPI-Encrypted Password)</div>
-          <label class="chk-line" style="margin-bottom:8px;"><input type="checkbox" id="setEmEnabled" /> Send email alerts when backup, clone, restore, or FFU tasks finish</label>
+          <div class="opt-heading">Email Notifications (Protected Password)</div>
+          <label class="chk-line" style="margin-bottom:8px;"><input type="checkbox" id="setEmEnabled" /> Send email alerts when backup, clone, restore, or full-disk tasks finish</label>
           <div class="settings-two">
             <div class="field-blk">
-              <label>SMTP Server Host</label>
-              <input type="text" class="win-input" id="setEmHost" placeholder="smtp.gmail.com" />
+              <label>Mail Server Host</label>
+              <input type="text" class="win-input" id="setEmHost" placeholder="mail.example.com" />
             </div>
             <div class="field-blk">
-              <label>SMTP Port &amp; Security</label>
+              <label>Connection Channel &amp; Security</label>
               <div class="inline-row">
                 <input type="number" class="win-input" id="setEmPort" min="1" max="65535" value="587" style="width:90px;" />
                 <select class="win-input" id="setEmSec" style="flex:1;">
-                  <option value="starttls">STARTTLS (Recommended)</option>
-                  <option value="ssl">SSL / TLS (Port 465)</option>
-                  <option value="none">Plain (Unencrypted)</option>
+                  <option value="starttls">Secure Connection (Recommended)</option>
+                  <option value="ssl">Direct Encrypted Connection</option>
+                  <option value="none">Standard (Unencrypted)</option>
                 </select>
               </div>
             </div>
@@ -892,13 +893,13 @@
       </div>
     </div>
 
-    <!-- Connect by IP Modal -->
+    <!-- Connect by Hostname / Address Modal -->
     <div class="win-modal hidden" id="modalIp">
-      <div class="wm-head">Connect by IP Address</div>
+      <div class="wm-head">Connect by Hostname / Address</div>
       <div class="wm-body">
         <div class="field-blk">
-          <label>Peer IP Address (optional :port)</label>
-          <input type="text" class="win-input" id="connectIpInput" placeholder="192.168.1.25 or 192.168.1.25:38526" />
+          <label>Device Name or Address</label>
+          <input type="text" class="win-input" id="connectIpInput" placeholder="Enter device name or address" autocomplete="off" />
         </div>
       </div>
       <div class="wm-foot">
@@ -1048,11 +1049,11 @@
             <p class="muted-inline">Set options for disk cloning. Intelligent Copy will always be used if any target partition is smaller than its source partition.</p>
             <label class="chk-line" style="font-weight:600;"><input type="radio" name="clCopyMode" value="intelligent" checked /> Perform an Intelligent Sector Copy (copies used files only).</label>
             <div class="opt-indent">
-              <label class="chk-line"><input type="checkbox" id="clOptVerifyFs" /> Verify File System. Run read-only <code>chkdsk /scan</code> prior to cloning.</label>
+              <label class="chk-line"><input type="checkbox" id="clOptVerifyFs" /> Verify File System. Run a read-only drive health scan prior to cloning.</label>
               <label class="chk-line"><input type="checkbox" id="clOptRapidDelta" /> Rapid delta clone. Sync changes only when destination layout matches.</label>
-              <label class="chk-line"><input type="checkbox" id="clOptSsdTrim" checked /> Enable SSD TRIM. Runs <code>Optimize-Volume -ReTrim</code> on SSD destination.</label>
+              <label class="chk-line"><input type="checkbox" id="clOptSsdTrim" checked /> Enable SSD optimization on SSD destinations.</label>
             </div>
-            <label class="chk-line" style="font-weight:600;margin-top:10px;"><input type="radio" name="clCopyMode" value="forensic" /> Perform a Forensic Sector Copy (raw <code>\\.\PhysicalDriveN</code>).</label>
+            <label class="chk-line" style="font-weight:600;margin-top:10px;"><input type="radio" name="clCopyMode" value="forensic" /> Perform a Raw Sector Copy.</label>
             <div class="muted-inline" style="margin-left:22px;">Copies exact raw sectors byte-for-byte on non-OS disks when destination &ge; source (full disk selected). For active Windows <code>C:\</code> or shrunk layouts, CopyFi uses live VSS filesystem cloning safely.</div>
           </div>
           <div class="opt-pane" id="clopt-shutdown">
@@ -1166,8 +1167,8 @@
             </div>
           </div>
           <div class="opt-pane" id="imgopt-password">
-            <div class="opt-heading">Password Protection (AES-256-GCM)</div>
-            <p class="muted-inline">Encrypts every file frame with PBKDF2-HMAC-SHA256 + hardware-accelerated Windows CNG AES-256-GCM. Leave blank for no encryption.</p>
+            <div class="opt-heading">Password Protection</div>
+            <p class="muted-inline">Strongly encrypts every file inside the backup image using your password. Leave blank for no encryption.</p>
             <div class="field-blk" style="max-width:280px;">
               <label>Password</label>
               <input type="password" class="win-input" id="imgOptPassword" autocomplete="new-password" placeholder="Optional encryption password" />
@@ -1176,7 +1177,7 @@
           </div>
           <div class="opt-pane" id="imgopt-verify">
             <div class="opt-heading">Auto Verify Image</div>
-            <p class="muted-inline">Immediately re-reads the created archive (and all split parts) to verify SHA-256 checksums and AES-GCM tags.</p>
+            <p class="muted-inline">Immediately re-reads the created archive (and all split parts) to verify integrity.</p>
             <label class="chk-line"><input type="checkbox" id="imgOptAutoVerify" checked /> Automatically verify image after creation</label>
           </div>
           <div class="opt-pane" id="imgopt-ratelimit">
@@ -1189,7 +1190,7 @@
           </div>
           <div class="opt-pane" id="imgopt-verifyfs">
             <div class="opt-heading">Verify File System</div>
-            <p class="muted-inline">Runs a non-destructive read-only <code>chkdsk /scan</code> on source NTFS drives before imaging.</p>
+            <p class="muted-inline">Runs a non-destructive read-only drive health scan on source drives before imaging.</p>
             <label class="chk-line"><input type="checkbox" id="imgOptVerifyFs" /> Verify source file system before imaging</label>
           </div>
           <div class="opt-pane" id="imgopt-prefix">
@@ -1338,7 +1339,7 @@
           <select class="win-input" id="rescueUsbSelect"></select>
           <div class="muted-inline">Formats the selected USB drive as FAT32 GPT with Windows Recovery Environment + CopyFi Portable. Internal drives and OS disks are strictly blocked.</div>
         </div>
-        <label class="chk-line" style="font-weight:600;"><input type="radio" name="rescueMode" value="iso" /> Bootable Rescue ISO File (Requires Windows ADK <code>oscdimg.exe</code>)</label>
+        <label class="chk-line" style="font-weight:600;"><input type="radio" name="rescueMode" value="iso" /> Bootable Rescue ISO File (Requires ISO builder tool)</label>
         <div class="field-blk" style="margin:6px 0 0 22px;">
           <div class="inline-row">
             <input type="text" class="win-input" id="rescueIsoDir" style="flex:1;" placeholder="Output folder for CopyFi-Rescue.iso…" />
@@ -1352,17 +1353,17 @@
       </div>
     </div>
 
-    <!-- System Tools Modal (Real DISM FFU Sector Imaging, IMAPI2 Optical Burner, SQL/Exchange Probe) -->
+    <!-- System Tools Modal -->
     <div class="win-modal xwide hidden" id="modalSysTools">
-      <div class="wm-head">System &amp; Server Tools (Real Windows Capabilities)</div>
+      <div class="wm-head">System &amp; Server Tools</div>
       <div class="wm-body">
         <div id="sysCapsSummary" class="space-summary" style="margin-bottom:10px;">Probing hardware &amp; Windows services…</div>
         <div class="exp-grid">
           <div class="panel-box">
-            <h3>DISM Sector-Level FFU Disk Image</h3>
-            <p class="muted-inline">Microsoft's built-in sector-level disk image format (non-OS disks only, requires UAC).</p>
+            <h3>Full Disk Sector Image</h3>
+            <p class="muted-inline">Built-in sector-level disk image format (non-OS disks only, requires Admin approval).</p>
             <div class="field-blk">
-              <label>Source Disk (Capture .ffu)</label>
+              <label>Source Disk (Capture Image)</label>
               <select class="win-input" id="ffuSrcDisk"></select>
             </div>
             <div class="field-blk">
@@ -1372,23 +1373,23 @@
                 <button type="button" class="win-btn" id="btnFfuBrowseDest">Browse…</button>
               </div>
             </div>
-            <button type="button" class="win-btn primary" id="btnFfuCapture">Capture Sector-Level .ffu →</button>
+            <button type="button" class="win-btn primary" id="btnFfuCapture">Capture Full Disk Image →</button>
             <hr style="margin:12px 0;border:none;border-top:1px solid #E2E2E2;" />
             <div class="field-blk">
-              <label>Apply Existing .ffu Image to Non-OS Disk</label>
+              <label>Apply Existing Disk Image to Non-OS Disk</label>
               <div class="inline-row">
-                <input type="text" class="win-input" id="ffuApplyPath" style="flex:1;" placeholder="Select .ffu file…" />
+                <input type="text" class="win-input" id="ffuApplyPath" style="flex:1;" placeholder="Select disk image file…" />
                 <button type="button" class="win-btn" id="btnFfuPickFile">Browse…</button>
               </div>
               <select class="win-input" id="ffuApplyDisk" style="margin-top:4px;"></select>
             </div>
-            <button type="button" class="win-btn danger" id="btnFfuApply">Erase Target &amp; Apply .ffu…</button>
+            <button type="button" class="win-btn danger" id="btnFfuApply">Erase Target &amp; Apply Image…</button>
           </div>
           <div class="panel-box">
-            <h3>Optical Burner (CD / DVD / Blu-ray via IMAPI2)</h3>
+            <h3>Optical Burner (CD / DVD / Blu-ray)</h3>
             <div id="opticalStatus" class="muted-inline" style="margin-bottom:6px;">Checking optical drives…</div>
             <div class="field-blk">
-              <label>File / Folder / .cfimg to Burn</label>
+              <label>File / Folder / Backup to Burn</label>
               <div class="inline-row">
                 <input type="text" class="win-input" id="burnSrcPath" style="flex:1;" />
                 <button type="button" class="win-btn" id="btnBurnBrowse">Browse…</button>
@@ -1396,10 +1397,10 @@
             </div>
             <button type="button" class="win-btn" id="btnBurnStart">Burn Disc</button>
             <hr style="margin:12px 0;border:none;border-top:1px solid #E2E2E2;" />
-            <h3>SQL Server &amp; Exchange Server</h3>
+            <h3>Database &amp; Mail Services</h3>
             <div id="serverStatus" class="muted-inline" style="margin-bottom:6px;">Checking local server services…</div>
             <div class="field-blk">
-              <label>SQL Database Backup (<code>sqlcmd</code>)</label>
+              <label>Database Backup</label>
               <input type="text" class="win-input" id="sqlServerInput" value="localhost" placeholder="Server instance" />
               <input type="text" class="win-input" id="sqlDbInput" placeholder="Database name" style="margin-top:4px;" />
               <input type="text" class="win-input" id="sqlBakInput" placeholder="Destination .bak path (e.g. D:\Backup\db.bak)" style="margin-top:4px;" />
@@ -1418,12 +1419,12 @@
       <div class="wm-head">About CopyFi v1.0</div>
       <div class="wm-body">
         <p style="margin-top:0;"><strong>CopyFi Portable &amp; Installed Edition v1.0.0</strong></p>
-        <p class="muted-inline">Direct Wi-Fi, LAN, Bluetooth &amp; Cross-OS WebDAV file, folder, disk, and partition transfer tool.</p>
+        <p class="muted-inline">Direct local network, Bluetooth &amp; File Explorer file, folder, disk, and partition transfer tool.</p>
         <ul class="about-list">
-          <li>Step 1: Secure DH-2048 pairing with matching 6-digit code</li>
+          <li>Step 1: Secure pairing with matching 6-digit verification code</li>
           <li>Step 2: Choose <strong>Share</strong> or <strong>Receive</strong></li>
           <li>Step 3: Receiver chooses exact destination drive/folder</li>
-          <li>Step 4: AES-256-GCM transfer with Pause/Resume &amp; Power-Loss Recovery</li>
+          <li>Step 4: End-to-end encrypted transfer with Pause/Resume &amp; Power-Loss Recovery</li>
         </ul>
       </div>
       <div class="wm-foot"><button class="win-btn primary" data-close-modal>OK</button></div>

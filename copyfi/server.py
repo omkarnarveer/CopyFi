@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .security import SessionStore, decrypt_block, gcm_available, verify_request
+from .security_policy import RateLimiter, SecurityHeadersPolicy, SensitiveDataRedactor
 from .utils import (
     CHUNK_SIZE,
     file_matches_existing,
@@ -131,6 +132,8 @@ class LanThreadingHTTPServer(http.server.ThreadingHTTPServer):
 
     def __init__(self, server_address, handler_class, engine_bridge) -> None:
         self.bridge = engine_bridge
+        self.pin_limiter = RateLimiter(max_attempts=5, window_seconds=60.0, lockout_seconds=60.0)
+        self.redactor = SensitiveDataRedactor()
         super().__init__(server_address, handler_class)
 
     def handle_error(self, request, client_address) -> None:
@@ -193,19 +196,16 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
     def bridge(self):
         return self.server.bridge
 
+    def _security_headers(self) -> SecurityHeadersPolicy:
+        return SecurityHeadersPolicy(is_https=(getattr(self.bridge, "lan_scheme", "http") == "https"))
+
     def _send_json(self, code: int, obj: dict, extra_headers: Optional[Dict[str, str]] = None) -> None:
         raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
         try:
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header(
-                "Access-Control-Allow-Headers",
-                "Content-Type, X-CopyFi-PIN, X-CopyFi-Client, X-CopyFi-Client-Id, X-CopyFi-Session, X-CopyFi-TS, X-CopyFi-Sig, X-CopyFi-Enc, X-CopyFi-Nonce, X-CopyFi-Tag, X-CopyFi-PlainLen",
-            )
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, HEAD, DELETE, OPTIONS, PROPFIND, MKCOL, MOVE, COPY, LOCK, UNLOCK")
+            self._security_headers().apply(self, is_document=False, no_store=True)
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -219,10 +219,10 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", cache)
-            if "no-store" in cache:
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Expires", "0")
+            is_doc = "text/html" in content_type
+            self._security_headers().apply(self, is_document=is_doc, no_store=("no-store" in cache))
+            if "no-store" not in cache:
+                self.send_header("Cache-Control", cache)
             self.end_headers()
             self.wfile.write(data)
         except OSError:
@@ -403,12 +403,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         if self._try_dav("OPTIONS"):
             return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header(
-            "Access-Control-Allow-Headers",
-            "Content-Type, X-CopyFi-PIN, X-CopyFi-Client, X-CopyFi-Client-Id, X-CopyFi-Session, X-CopyFi-TS, X-CopyFi-Sig, X-CopyFi-Enc, X-CopyFi-Nonce, X-CopyFi-Tag, X-CopyFi-PlainLen",
-        )
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, HEAD, DELETE, OPTIONS, PROPFIND, MKCOL, MOVE, COPY, LOCK, UNLOCK")
+        self._security_headers().apply(self, is_document=False, no_store=True)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -439,7 +434,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
                     self.send_response(403)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(msg)))
-                    self.send_header("Cache-Control", "no-store")
+                    self._security_headers().apply(self, is_document=True, no_store=True)
                     self.end_headers()
                     self.wfile.write(msg)
                 except OSError:
@@ -456,20 +451,31 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         if path == "/favicon.png":
             return self._serve_asset("copyfi.png", "image/png")
 
-        if path == "/api/info":
+        if path == "/api/web/info":
             self._note_web_client(query=query)
-            info = self.bridge.get_public_info()
-            info["pin_ok"] = self._check_pin(query)
-            info["enc_supported"] = gcm_available()
-            info["disconnected"] = self.bridge.is_web_client_disconnected(self.client_address[0])
-            info["ui_version"] = _get_webdrop_ui_version()
-            sec = self.bridge.get_security_config()
-            cid = self._get_client_id(query)
-            info["require_web_approval"] = bool(sec.get("require_web_approval", False))
-            info["approved"] = self.bridge.is_web_client_approved(cid, self.client_address[0])
-            info["mdns_host"] = self.bridge.mdns.get_hostname()
-            info["mdns_url"] = self.bridge.get_mdns_url()
-            info["https_active"] = self.bridge.lan_scheme == "https"
+            info = self.bridge.get_web_host_info(
+                pin_ok=self._check_pin(query),
+                client_id=self._get_client_id(query),
+                client_ip=self.client_address[0],
+                ui_version=_get_webdrop_ui_version(),
+            )
+            return self._send_json(200, info)
+
+        if path == "/api/info":
+            ua = self.headers.get("User-Agent", "")
+            if ua.startswith("CopyFi/"):
+                # CopyFi desktop-to-desktop LAN discovery protocol
+                info = self.bridge.get_public_info()
+                info["enc_supported"] = gcm_available()
+                return self._send_json(200, info)
+            # Browser clients always receive the sanitized DTO (zero IP, port, UUID, MAC, or BT address)
+            self._note_web_client(query=query)
+            info = self.bridge.get_web_host_info(
+                pin_ok=self._check_pin(query),
+                client_id=self._get_client_id(query),
+                client_ip=self.client_address[0],
+                ui_version=_get_webdrop_ui_version(),
+            )
             return self._send_json(200, info)
 
         if path == "/api/web/events":
@@ -578,14 +584,31 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             cfg = self.bridge.get_security_config()
             if not cfg.get("require_pin"):
                 return self._send_json(200, {"ok": True})
+            limiter_key = self.client_address[0]
+            allowed, retry_after = self.server.pin_limiter.check(limiter_key)
+            if not allowed:
+                return self._send_json(
+                    429,
+                    {"ok": False, "error": f"Too many attempts. Wait {retry_after}s and try again."},
+                    extra_headers={"Retry-After": str(retry_after)},
+                )
             provided = str(body.get("pin") or "")
             expected = str(cfg.get("pin_code") or "")
             if hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
-                self._note_web_client(name=str(body.get("sender_name") or "")[:64], force=True)
+                self.server.pin_limiter.record_success(limiter_key)
+                self._note_web_client(name=str(body.get("sender_name") or "")[:64], force=True, query=query)
+                sec_flag = "; Secure" if getattr(self.bridge, "lan_scheme", "http") == "https" else ""
                 return self._send_json(
                     200,
                     {"ok": True},
-                    extra_headers={"Set-Cookie": f"copyfi_pin={urllib.parse.quote(provided)}; Path=/; SameSite=Lax"},
+                    extra_headers={"Set-Cookie": f"copyfi_pin={urllib.parse.quote(provided)}; Path=/; HttpOnly; SameSite=Strict{sec_flag}"},
+                )
+            locked, info_num = self.server.pin_limiter.record_failure(limiter_key)
+            if locked:
+                return self._send_json(
+                    429,
+                    {"ok": False, "error": f"Too many incorrect attempts. Try again in {info_num}s."},
+                    extra_headers={"Retry-After": str(info_num)},
                 )
             return self._send_json(403, {"ok": False, "error": "Incorrect PIN"})
 
@@ -594,12 +617,12 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             try:
                 body = self._read_json(256 * 1024)
             except Exception as exc:
-                return self._send_json(400, {"error": str(exc)})
+                return self._send_json(400, {"error": self.server.redactor.sanitize_error(exc, "Invalid request")})
             try:
                 res = self.bridge.handle_handshake_init(body, self.client_address[0])
                 return self._send_json(200, res)
             except ValueError as exc:
-                return self._send_json(400, {"error": str(exc)})
+                return self._send_json(400, {"error": self.server.redactor.sanitize_error(exc, "Invalid handshake request")})
 
         if path == "/api/web/approval/request":
             if not self._check_pin(query):
@@ -628,15 +651,16 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             try:
                 body = self._read_json(2 * 1024 * 1024)
             except Exception as exc:
-                return self._send_json(400, {"error": str(exc)})
+                return self._send_json(400, {"error": self.server.redactor.sanitize_error(exc, "Invalid request")})
             text = str(body.get("text") or "")
             if not text.strip():
                 return self._send_json(400, {"error": "Empty text"})
             if body.get("via_web"):
                 self._note_web_client(name=str(body.get("sender_name") or "")[:64], force=True)
+            fallback_sender = "Web Browser" if body.get("via_web") else "Peer"
             self.bridge.receive_clipboard({
                 "text": text[:500000],
-                "sender_name": str(body.get("sender_name") or self.client_address[0])[:64],
+                "sender_name": str(body.get("sender_name") or fallback_sender)[:64],
                 "sender_host": self.client_address[0],
                 "transport": "web" if body.get("via_web") else "lan",
                 "timestamp": time.time(),
@@ -647,13 +671,14 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             try:
                 body = self._read_json(64 * 1024 * 1024)
             except Exception as exc:
-                return self._send_json(400, {"error": str(exc)})
+                return self._send_json(400, {"error": self.server.redactor.sanitize_error(exc, "Invalid request")})
             files = body.get("files") or []
             if not isinstance(files, list) or not files:
                 return self._send_json(400, {"error": "No files specified"})
+            fallback_name = "Web Browser" if body.get("via_web") else (sess.get("peer_name") if sess else "Peer")
             offer_payload = {
                 "sender_id": str(body.get("sender_id") or (sess.get("peer_id") if sess else f"web-{self.client_address[0]}"))[:80],
-                "sender_name": str(body.get("sender_name") or (sess.get("peer_name") if sess else self.client_address[0]))[:64],
+                "sender_name": str(body.get("sender_name") or fallback_name)[:64],
                 "sender_host": self.client_address[0],
                 "avatar_color": str(body.get("avatar_color") or "#00BFA6"),
                 "message": str(body.get("message") or "")[:500],
@@ -703,7 +728,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             try:
                 body = self._read_json(64 * 1024)
             except Exception as exc:
-                return self._send_json(400, {"error": str(exc)})
+                return self._send_json(400, {"error": self.server.redactor.sanitize_error(exc, "Invalid request")})
             item_id = urllib.parse.unquote(m.group(1))
             cid = self._get_client_id(query)
             res = self.bridge.decide_web_inbox_item(
@@ -754,8 +779,12 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             html = html.replace('href="/webdrop.css"', f'href="/webdrop.css?v={ver}"')
             html = html.replace('href="/manifest.webmanifest"', f'href="/manifest.webmanifest?v={ver}"')
             html = html.replace(
+                "</head>",
+                f'  <meta name="copyfi-ui-ver" content="{ver}" />\n</head>',
+            )
+            html = html.replace(
                 '<script src="/webdrop.js"></script>',
-                f'<script>window.__COPYFI_UI_VER__="{ver}";</script>\n  <script src="/webdrop.js?v={ver}"></script>',
+                f'<script src="/webdrop.js?v={ver}"></script>',
             )
             data = html.encode("utf-8")
         self._send_bytes(200, data, content_type, cache="no-store, no-cache, must-revalidate, max-age=0")
@@ -822,7 +851,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         except PermissionError:
             return self._send_json(403, {"error": "Access denied to this folder"})
         except OSError as exc:
-            return self._send_json(500, {"error": str(exc)})
+            return self._send_json(500, {"error": self.server.redactor.sanitize_error(exc, "Could not read folder")})
 
         entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
         access = str(share.get("access") or ("read_write" if share.get("allow_upload") else "read"))
@@ -899,7 +928,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         try:
             file_size = target.stat().st_size
         except OSError as exc:
-            return self._send_json(403, {"error": str(exc)})
+            return self._send_json(403, {"error": self.server.redactor.sanitize_error(exc, "File unavailable")})
 
         start = 0
         end = file_size - 1
@@ -1066,13 +1095,14 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         if self.bridge.is_web_client_disconnected(client_ip):
             return self._send_json(403, {"error": "Disconnected by PC"})
         self._note_web_client(query=query)
+        self.bridge.register_web_sse(client_ip, client_id)
         q = self.bridge.web_events.subscribe()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache, no-store")
             self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
+            self._security_headers().apply(self, is_document=False, no_store=True)
             self.end_headers()
             inbox_items = self.bridge.list_web_inbox_for_client(client_ip, client_id) if self.bridge.is_web_client_approved(client_id, client_ip) else []
             hello = json.dumps(
@@ -1089,7 +1119,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
 
             while True:
                 try:
-                    msg_obj = q.get(timeout=15.0)
+                    msg_obj = q.get(timeout=5.0)
                 except queue.Empty:
                     self.wfile.write(b": ping\n\n")
                     self.wfile.flush()
@@ -1103,7 +1133,8 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
                     continue
                 if ev in ("inbox_item", "inbox_updated", "shares_updated") and not self.bridge.is_web_client_approved(client_id, client_ip):
                     continue
-                payload = json.dumps(data, separators=(",", ":"))
+                safe_data = {k: v for k, v in data.items() if k not in ("target_ip", "target_client_id")}
+                payload = json.dumps(safe_data, separators=(",", ":"))
                 self.wfile.write(f"event: {ev}\ndata: {payload}\n\n".encode("utf-8"))
                 self.wfile.flush()
                 if ev == "disconnected":
@@ -1112,6 +1143,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             pass
         finally:
             self.bridge.web_events.unsubscribe(q)
+            self.bridge.unregister_web_sse(client_ip, client_id)
 
     def _handle_web_inbox_file(self, item: dict, query: dict, head_only: bool = False) -> None:
         raw_rel = query.get("rel", [""])[0]
@@ -1244,7 +1276,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             target, action = resolve_destination_path(dest_dir, relpath, conflict_policy)
         except ValueError as exc:
             self.close_connection = True
-            return self._send_json(400, {"error": str(exc)})
+            return self._send_json(400, {"error": self.server.redactor.sanitize_error(exc, "Invalid destination path")})
 
         try:
             self.connection.settimeout(60.0)
@@ -1321,7 +1353,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
                 try:
                     plain = decrypt_block(enc_key, nonce_hex, tag_hex, ct, aad=aad)
                 except ValueError as exc:
-                    return self._send_json(422, {"error": str(exc)})
+                    return self._send_json(422, {"error": self.server.redactor.sanitize_error(exc, "Decryption failed")})
 
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if offset > 0:
@@ -1448,7 +1480,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             # Preserve .copyfi.part on I/O, AV lock, or network failure so it can be resumed cleanly!
             self.close_connection = True
-            return self._send_json(500, {"error": str(exc)})
+            return self._send_json(500, {"error": self.server.redactor.sanitize_error(exc, "Upload failed")})
 
     def _share_access(self, share: dict) -> str:
         acc = str(share.get("access") or "")
@@ -1456,21 +1488,31 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             return acc
         return "read_write" if share.get("allow_upload") else "read"
 
+    def _reject_upload(self, code: int, error_msg: str) -> None:
+        self.close_connection = True
+        try:
+            content_len = int(self.headers.get("Content-Length") or "0")
+            if 0 < content_len <= 65536:
+                self.rfile.read(content_len)
+        except (ValueError, OSError):
+            pass
+        self._send_json(code, {"error": error_msg})
+
     def _handle_share_upload(self, share_id: str, query: dict) -> None:
         share = self.bridge.get_share_by_id(share_id)
         if not share or not share.get("enabled"):
-            return self._send_json(404, {"error": "Share not found"})
+            return self._reject_upload(404, "Share not found")
         if self._share_access(share) not in ("read_write", "full"):
-            return self._send_json(403, {"error": "Share is Read-Only (write access disabled)"})
+            return self._reject_upload(403, "Share is Read-Only (write access disabled)")
         root = Path(share["path"])
         if not root.exists() or not root.is_dir():
-            return self._send_json(400, {"error": "Target share is not a writable folder"})
+            return self._reject_upload(400, "Target share is not a writable folder")
 
         subpath = query.get("path", [""])[0]
         raw_rel = query.get("relpath", [""])[0].strip()
         dest_folder = self._resolve_share_target(share, root, subpath)
         if dest_folder is None or not dest_folder.is_dir():
-            return self._send_json(400, {"error": "Invalid target folder"})
+            return self._reject_upload(400, "Invalid target folder")
 
         if raw_rel:
             upload_rel = sanitize_relpath(raw_rel)
@@ -1480,15 +1522,15 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         try:
             content_len = int(self.headers.get("Content-Length") or "0")
         except ValueError:
-            return self._send_json(400, {"error": "Invalid Content-Length"})
+            return self._reject_upload(400, "Invalid Content-Length")
 
         try:
             target, _ = resolve_destination_path(dest_folder, upload_rel, "rename")
         except ValueError as exc:
-            return self._send_json(400, {"error": str(exc)})
+            return self._reject_upload(400, self.server.redactor.sanitize_error(exc, "Invalid upload path"))
         assert target is not None
         if not is_within_root(root, target):
-            return self._send_json(403, {"error": "Forbidden path"})
+            return self._reject_upload(403, "Forbidden path")
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_name(target.name + ".copyfi.part")
         rem = content_len
@@ -1507,7 +1549,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             return self._send_json(200, {"ok": True, "saved_as": target.name, "rel_path": upload_rel})
         except Exception as exc:
             self.close_connection = True
-            return self._send_json(500, {"error": str(exc)})
+            return self._send_json(500, {"error": self.server.redactor.sanitize_error(exc, "Upload failed")})
 
     def _handle_share_mkdir(self, share_id: str) -> None:
         share = self.bridge.get_share_by_id(share_id)
@@ -1518,7 +1560,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         try:
             body = self._read_json(64 * 1024)
         except Exception as exc:
-            return self._send_json(400, {"error": str(exc)})
+            return self._send_json(400, {"error": self.server.redactor.sanitize_error(exc, "Invalid request")})
         root = Path(share["path"])
         parent = self._resolve_share_target(share, root, str(body.get("path") or ""))
         name = sanitize_filename(str(body.get("name") or ""), "")
@@ -1531,7 +1573,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             target.mkdir(parents=False, exist_ok=True)
             return self._send_json(200, {"ok": True, "name": target.name})
         except OSError as exc:
-            return self._send_json(500, {"error": str(exc)})
+            return self._send_json(500, {"error": self.server.redactor.sanitize_error(exc, "Operation failed")})
 
     def _handle_share_rename(self, share_id: str) -> None:
         share = self.bridge.get_share_by_id(share_id)
@@ -1542,7 +1584,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         try:
             body = self._read_json(64 * 1024)
         except Exception as exc:
-            return self._send_json(400, {"error": str(exc)})
+            return self._send_json(400, {"error": self.server.redactor.sanitize_error(exc, "Invalid request")})
         root = Path(share["path"])
         src = self._resolve_share_target(share, root, str(body.get("path") or ""))
         new_name = sanitize_filename(str(body.get("new_name") or ""), "")
@@ -1555,7 +1597,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
             os.replace(src, dst)
             return self._send_json(200, {"ok": True, "new_name": dst.name})
         except OSError as exc:
-            return self._send_json(500, {"error": str(exc)})
+            return self._send_json(500, {"error": self.server.redactor.sanitize_error(exc, "Operation failed")})
 
     def _handle_share_delete(self, share_id: str) -> None:
         share = self.bridge.get_share_by_id(share_id)
@@ -1566,7 +1608,7 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
         try:
             body = self._read_json(64 * 1024)
         except Exception as exc:
-            return self._send_json(400, {"error": str(exc)})
+            return self._send_json(400, {"error": self.server.redactor.sanitize_error(exc, "Invalid request")})
         root = Path(share["path"])
         target = self._resolve_share_target(share, root, str(body.get("path") or ""))
         if target is None or not target.exists() or target == root:
@@ -1579,4 +1621,4 @@ class LanShareHandler(http.server.BaseHTTPRequestHandler):
                 target.unlink()
             return self._send_json(200, {"ok": True})
         except OSError as exc:
-            return self._send_json(500, {"error": str(exc)})
+            return self._send_json(500, {"error": self.server.redactor.sanitize_error(exc, "Operation failed")})

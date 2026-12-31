@@ -73,7 +73,7 @@ def diagnose_lan_access(share_port: int, discovery_port: int) -> dict:
         pass
 
     if not fw_lan_ok:
-        warnings.append(f"Inbound Windows Firewall rule for TCP port {share_port} is missing — phones may be unable to connect.")
+        warnings.append("Inbound Windows Firewall rule for CopyFi LAN access is missing — phones may be unable to connect.")
     if has_public:
         warnings.append("Your Wi-Fi network profile is set to Public. Windows may block incoming phone connections unless Firewall rules are allowed or profile is switched to Private.")
     warnings.append("If your phone still cannot open the link, check that PC and phone are on the same Wi-Fi band and router AP/Client Isolation is off.")
@@ -85,8 +85,6 @@ def diagnose_lan_access(share_port: int, discovery_port: int) -> dict:
         "has_public_profile": has_public,
         "firewall_lan_ok": fw_lan_ok,
         "firewall_disc_ok": fw_disc_ok,
-        "share_port": int(share_port),
-        "discovery_port": int(discovery_port),
         "warnings": warnings,
     }
 

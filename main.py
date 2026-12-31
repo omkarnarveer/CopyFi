@@ -12,6 +12,7 @@ from pathlib import Path
 from copyfi import APP_NAME, APP_VERSION
 from copyfi.engine import CopyFiEngine
 from copyfi.local_api import LocalControlHandler, LocalControlServer
+from copyfi.single_instance import SingleInstanceGuard
 from copyfi.tray import SystemTrayManager
 from copyfi.utils import get_resource_dir
 
@@ -49,6 +50,13 @@ def main(argv=None) -> int:
     parser.add_argument("--run-definition", type=str, default="", help="Execute a saved backup definition headlessly and exit")
     args = parser.parse_args(argv)
 
+    # Scheduled headless backup jobs run independently; interactive/daemon mode enforces single instance.
+    guard: SingleInstanceGuard | None = None
+    if not args.run_definition:
+        guard = SingleInstanceGuard()
+        if not guard.acquire():
+            return 0
+
     engine = CopyFiEngine()
     if args.run_definition:
         done_ev = threading.Event()
@@ -69,7 +77,7 @@ def main(argv=None) -> int:
             print(f"{APP_NAME} backup {args.run_definition}: {result['status']} {result.get('error', '')}".strip())
             return 0 if result["ok"] else 1
         except Exception as exc:
-            print(f"{APP_NAME} backup failed: {exc}")
+            print(f"{APP_NAME} backup failed: {engine.redactor.sanitize_error(exc)}")
             return 1
 
     if args.port and 1024 <= args.port <= 65535:
@@ -105,8 +113,14 @@ def main(argv=None) -> int:
             try:
                 win.show()
                 win.restore()
+                if hasattr(win, "on_top"):
+                    win.on_top = True
+                    threading.Timer(0.25, lambda: setattr(win, "on_top", False)).start()
             except Exception:
                 pass
+
+    if guard is not None:
+        guard.set_activate_callback(show_window)
 
     def quit_app() -> None:
         window_ref["allow_exit"] = True
@@ -129,9 +143,7 @@ def main(argv=None) -> int:
 
     try:
         if args.headless:
-            print(f"{APP_NAME} v{APP_VERSION} running (headless)")
-            print(f"  Desktop UI: {ui_url}")
-            print(f"  LAN Share : {engine.get_web_url()}")
+            print(f"{APP_NAME} v{APP_VERSION} running (background mode)")
             while True:
                 time.sleep(1.0)
 
@@ -190,7 +202,7 @@ def main(argv=None) -> int:
                 print(f"[CopyFi] WebView unavailable ({exc}); falling back to browser mode.")
 
         _open_app_browser_fallback(ui_url)
-        print(f"{APP_NAME} v{APP_VERSION} running at {ui_url} (LAN Share: {engine.get_web_url()}). Press Ctrl+C to quit.")
+        print(f"{APP_NAME} v{APP_VERSION} running in browser app mode. Press Ctrl+C to quit.")
         while True:
             time.sleep(1.0)
     except KeyboardInterrupt:
@@ -205,6 +217,8 @@ def main(argv=None) -> int:
             local_server.server_close()
         except OSError:
             pass
+        if guard is not None:
+            guard.release()
     return 0
 
 

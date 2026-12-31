@@ -11,8 +11,9 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
+from .security_policy import LoopbackRequestGuard, SecurityHeadersPolicy
 from .utils import get_resource_dir, sanitize_filename
 from .win_dialogs import pick_files as _win_pick_files, pick_folder as _win_pick_folder, pick_image_file as _win_pick_image
 
@@ -46,7 +47,9 @@ class LocalControlServer(http.server.ThreadingHTTPServer):
         self.engine = engine
         self.dialog_provider = dialog_provider
         self.session_token = secrets.token_urlsafe(24)
+        self.headers_policy = SecurityHeadersPolicy(is_https=False)
         super().__init__(server_address, handler_class)
+        self.guard = LoopbackRequestGuard(self.server_address[1], csrf_token=self.session_token)
 
     def handle_error(self, request, client_address) -> None:
         pass
@@ -64,11 +67,38 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
         return self.server.engine
 
     def _is_loopback_origin_ok(self) -> bool:
-        origin = self.headers.get("Origin")
-        if not origin:
-            return True
-        port = self.server.server_address[1]
-        return origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+        if not self.server.guard.validate_host(self.headers.get("Host", "")):
+            return False
+        return self.server.guard.validate_origin(self.headers.get("Origin", ""))
+
+    def _is_csrf_ok(self) -> bool:
+        return self.server.guard.validate_csrf(self.headers.get("X-CopyFi-Token", ""))
+
+    def _emit_images_updated(self) -> None:
+        self.engine.events.publish("images_updated", {
+            "images": self.engine.imager.list_images(),
+            "definitions": self.engine.imager.list_definitions(),
+            "schedules": self.engine.imager.list_schedules(),
+        })
+
+    def _resolve_endpoint(self, body: dict) -> Tuple[str, int, str]:
+        """Resolve an opaque session_id / ref_id (preferred) or explicit user-provided host/port."""
+        sid = str(body.get("session_id") or "").strip()
+        if sid:
+            sess = self.engine.sessions.get(sid)
+            if sess:
+                return str(sess["peer_host"]), int(sess["peer_port"]), str(sess.get("peer_name") or "Paired Device")
+        ref = str(body.get("ref_id") or "").strip()
+        if ref:
+            rec = self.engine.device_refs.resolve(ref)
+            if rec:
+                return str(rec.get("ip") or ""), int(rec.get("port") or 38526), str(rec.get("name") or "Device")
+        peer_id = str(body.get("peer_id") or "").strip()
+        if peer_id:
+            peer = self.engine.discovery.get_peer(peer_id)
+            if peer:
+                return str(peer["host"]), int(peer["share_port"]), str(peer.get("device_name") or "Device")
+        return str(body.get("host") or "").strip(), int(body.get("port") or 38526), str(body.get("peer_name") or "Peer")
 
     def _send_json(self, code: int, obj: dict) -> None:
         raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
@@ -76,7 +106,7 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
+            self.server.headers_policy.apply(self, is_document=False, no_store=True)
             self.end_headers()
             self.wfile.write(raw)
         except OSError:
@@ -87,10 +117,9 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", cache)
-            if "no-store" in cache:
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Expires", "0")
+            self.server.headers_policy.apply(self, is_document=("text/html" in ctype), no_store=("no-store" in cache))
+            if "no-store" not in cache:
+                self.send_header("Cache-Control", cache)
             self.end_headers()
             self.wfile.write(data)
         except OSError:
@@ -149,16 +178,19 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 svg = self.engine.get_qr_svg(include_pin=inc_pin)
                 return self._send_file(svg.encode("utf-8"), "image/svg+xml; charset=utf-8", cache="no-store")
             except Exception as exc:
-                return self._send_json(500, {"error": str(exc)})
+                return self._send_json(500, {"error": self.engine.redactor.sanitize_error(exc, "QR generation failed")})
 
         if path == "/api/qr/meta":
             pin_arg = query.get("pin")
             inc_pin = (pin_arg[0] == "1") if pin_arg else None
             force_rot = query.get("refresh", ["0"])[0] == "1"
             try:
-                return self._send_json(200, self.engine.get_qr_state(include_pin=inc_pin, force_rotate=force_rot))
+                meta = dict(self.engine.get_qr_state(include_pin=inc_pin, force_rotate=force_rot))
+                meta.pop("url", None)
+                meta.pop("token", None)
+                return self._send_json(200, meta)
             except Exception as exc:
-                return self._send_json(500, {"error": str(exc)})
+                return self._send_json(500, {"error": self.engine.redactor.sanitize_error(exc, "QR generation failed")})
 
         if path == "/api/events":
             return self._handle_sse()
@@ -168,6 +200,8 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._is_loopback_origin_ok():
             return self._send_json(403, {"error": "Forbidden origin"})
+        if not self._is_csrf_ok():
+            return self._send_json(403, {"error": "Missing or invalid session token"})
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         try:
@@ -232,10 +266,9 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
             if path == "/api/scan/lan":
                 def _run():
                     self.engine.events.publish("lan_devices", {
-                        "lan_devices": self.engine.list_all_wifi_devices(),
-                        "web_clients": self.engine.list_web_clients(),
+                        "lan_devices": self.engine.get_public_lan_devices(),
+                        "web_clients": self.engine.get_public_web_clients(),
                         "scanning": True,
-                        "last_scan_subnet": self.engine.discovery.last_scan_subnet,
                         "last_scan_ts": self.engine.discovery.last_scan_ts,
                     })
                     found = self.engine.discovery.scan_subnet()
@@ -257,12 +290,24 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": True})
 
             if path == "/api/peer/connect":
-                host = str(body.get("host") or "").strip()
-                port = int(body["port"]) if body.get("port") else None
+                ref_id = str(body.get("ref_id") or "").strip()
+                if ref_id:
+                    rec = self.engine.device_refs.resolve(ref_id)
+                    if not rec or not rec.get("ip"):
+                        return self._send_json(404, {"error": "Device reference expired — scan again"})
+                    host = str(rec["ip"])
+                    port = int(rec.get("port") or 38526) if rec.get("kind") == "copyfi" else None
+                else:
+                    host = str(body.get("host") or "").strip()
+                    port = int(body["port"]) if body.get("port") else None
                 peer = self.engine.discovery.probe_host(host, port=port, timeout=1.5, manual=True)
                 if not peer:
-                    return self._send_json(404, {"error": f"No CopyFi device found at {host}"})
-                return self._send_json(200, {"ok": True, "peer": peer})
+                    return self._send_json(404, {"error": "No CopyFi device responded at that address"})
+                pref = self.engine.device_refs.register(
+                    f"peer:{peer['device_id']}",
+                    {"kind": "peer", "device_id": peer["device_id"], "ip": peer["host"], "port": int(peer["share_port"]), "name": peer["device_name"]},
+                )
+                return self._send_json(200, {"ok": True, "peer": {"ref_id": pref, "device_id": peer["device_id"], "device_name": peer["device_name"], "os": peer.get("os", "Unknown")}})
 
             if path == "/api/scan/bluetooth":
                 def _run_bt():
@@ -279,27 +324,30 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": self.engine.bt_settings()})
 
             if path == "/api/transfer/send":
-                peer_id = str(body.get("peer_id") or "")
                 paths = list(body.get("paths") or [])
                 pin = str(body.get("pin") or "")
                 msg = str(body.get("message") or "")
+                peer_id = str(body.get("peer_id") or "")
                 if peer_id:
                     res = self.engine.send_paths_to_peer(peer_id, paths, pin=pin, message=msg)
                 else:
-                    res = self.engine.send_paths_to_host(
-                        str(body.get("host") or ""),
-                        int(body.get("port") or 38526),
-                        str(body.get("peer_name") or body.get("host") or "Peer"),
-                        paths,
-                        pin=pin,
-                        message=msg,
-                    )
+                    host, port, pname = self._resolve_endpoint(body)
+                    res = self.engine.send_paths_to_host(host, port, pname, paths, pin=pin, message=msg)
                 return self._send_json(200, {"ok": True, **res})
 
             if path == "/api/transfer/send/bluetooth":
+                bt_addr = str(body.get("address") or "")
+                bt_name = str(body.get("name") or "")
+                ref_id = str(body.get("ref_id") or "").strip()
+                if ref_id and not bt_addr:
+                    rec = self.engine.device_refs.resolve(ref_id)
+                    if not rec or not rec.get("address"):
+                        return self._send_json(404, {"error": "Bluetooth device expired — scan again"})
+                    bt_addr = str(rec["address"])
+                    bt_name = bt_name or str(rec.get("name") or "Bluetooth Device")
                 res = self.engine.send_paths_bluetooth(
-                    bt_addr=str(body.get("address") or ""),
-                    bt_name=str(body.get("name") or ""),
+                    bt_addr=bt_addr,
+                    bt_name=bt_name,
                     paths=list(body.get("paths") or []),
                     channel=int(body.get("channel") or 4),
                     message=str(body.get("message") or ""),
@@ -350,8 +398,10 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
             if path == "/api/handshake/start":
                 peer_id = str(body.get("peer_id") or "")
                 peer = self.engine.discovery.get_peer(peer_id) if peer_id else None
-                host = peer["host"] if peer else str(body.get("host") or "")
-                port = int(peer["share_port"]) if peer else int(body.get("port") or 38526)
+                if peer:
+                    host, port = peer["host"], int(peer["share_port"])
+                else:
+                    host, port, _ = self._resolve_endpoint(body)
                 roles = body.get("requested_roles") or ["receive", "browse", "send"]
                 lid = self.engine.initiate_handshake(host, port, requested_roles=roles)
                 return self._send_json(200, {"ok": True, "local_id": lid})
@@ -415,11 +465,7 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 if not folder:
                     return self._send_json(200, {"ok": False, "cancelled": True})
                 found = self.engine.imager.scan_folder_for_images(folder)
-                self.engine.events.publish("images_updated", {
-                    "images": self.engine.imager.list_images(),
-                    "definitions": self.engine.imager.list_definitions(),
-                    "schedules": self.engine.imager.list_schedules(),
-                })
+                self._emit_images_updated()
                 return self._send_json(200, {"ok": True, "found": len(found), "images": self.engine.imager.list_images()})
 
             if path == "/api/images/create":
@@ -453,11 +499,7 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                     str(body.get("image_id") or ""),
                     delete_files=bool(body.get("delete_files", False)),
                 )
-                self.engine.events.publish("images_updated", {
-                    "images": self.engine.imager.list_images(),
-                    "definitions": self.engine.imager.list_definitions(),
-                    "schedules": self.engine.imager.list_schedules(),
-                })
+                self._emit_images_updated()
                 return self._send_json(200, {"ok": ok, "images": self.engine.imager.list_images()})
 
             if path == "/api/definitions/list":
@@ -465,20 +507,12 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
 
             if path == "/api/definitions/save":
                 rec = self.engine.imager.save_definition(body)
-                self.engine.events.publish("images_updated", {
-                    "images": self.engine.imager.list_images(),
-                    "definitions": self.engine.imager.list_definitions(),
-                    "schedules": self.engine.imager.list_schedules(),
-                })
+                self._emit_images_updated()
                 return self._send_json(200, {"ok": True, "definition": rec})
 
             if path == "/api/definitions/delete":
                 ok = self.engine.imager.delete_definition(str(body.get("id") or ""))
-                self.engine.events.publish("images_updated", {
-                    "images": self.engine.imager.list_images(),
-                    "definitions": self.engine.imager.list_definitions(),
-                    "schedules": self.engine.imager.list_schedules(),
-                })
+                self._emit_images_updated()
                 return self._send_json(200, {"ok": ok})
 
             if path == "/api/definitions/run":
@@ -490,29 +524,17 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
 
             if path == "/api/schedules/save":
                 rec = self.engine.imager.save_schedule(body)
-                self.engine.events.publish("images_updated", {
-                    "images": self.engine.imager.list_images(),
-                    "definitions": self.engine.imager.list_definitions(),
-                    "schedules": self.engine.imager.list_schedules(),
-                })
+                self._emit_images_updated()
                 return self._send_json(200, {"ok": True, "schedule": rec})
 
             if path == "/api/schedules/toggle":
                 ok = self.engine.imager.toggle_schedule(str(body.get("id") or ""), bool(body.get("enabled", True)))
-                self.engine.events.publish("images_updated", {
-                    "images": self.engine.imager.list_images(),
-                    "definitions": self.engine.imager.list_definitions(),
-                    "schedules": self.engine.imager.list_schedules(),
-                })
+                self._emit_images_updated()
                 return self._send_json(200, {"ok": ok})
 
             if path == "/api/schedules/delete":
                 ok = self.engine.imager.delete_schedule(str(body.get("id") or ""))
-                self.engine.events.publish("images_updated", {
-                    "images": self.engine.imager.list_images(),
-                    "definitions": self.engine.imager.list_definitions(),
-                    "schedules": self.engine.imager.list_schedules(),
-                })
+                self._emit_images_updated()
                 return self._send_json(200, {"ok": ok})
 
             if path == "/api/scripts/export":
@@ -617,23 +639,63 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": ok})
 
             if path == "/api/webclient/disconnect":
-                res = self.engine.disconnect_web_client(str(body.get("ip") or ""))
-                return self._send_json(200, res)
+                target_ip = str(body.get("ip") or "").strip()
+                ref_id = str(body.get("ref_id") or "").strip()
+                if ref_id and not target_ip:
+                    rec = self.engine.device_refs.resolve(ref_id)
+                    if not rec or not rec.get("ip"):
+                        return self._send_json(404, {"error": "Phone session expired"})
+                    target_ip = str(rec["ip"])
+                res = self.engine.disconnect_web_client(target_ip)
+                return self._send_json(200, {"ok": True, "cancelled_transfers": res.get("cancelled_transfers", 0)})
 
             if path == "/api/webclient/approval/decide":
+                cid = str(body.get("client_id") or "").strip()
+                ref_id = str(body.get("ref_id") or "").strip()
+                if ref_id and not cid:
+                    rec = self.engine.device_refs.resolve(ref_id)
+                    if not rec or not rec.get("client_id"):
+                        return self._send_json(404, {"error": "Approval request expired"})
+                    cid = str(rec["client_id"])
                 res = self.engine.decide_web_approval(
-                    str(body.get("client_id") or ""),
+                    cid,
                     bool(body.get("approved", False)),
                     trust=bool(body.get("trust", True)),
                 )
-                return self._send_json(200, res)
+                return self._send_json(200, {"ok": True, "approved": res.get("approved", False)})
 
             if path == "/api/webclient/rename":
-                res = self.engine.rename_web_client(
-                    str(body.get("client_id") or ""),
-                    str(body.get("custom_name") or ""),
-                )
-                return self._send_json(200, res)
+                cid = str(body.get("client_id") or "").strip()
+                ref_id = str(body.get("ref_id") or "").strip()
+                if ref_id and not cid:
+                    rec = self.engine.device_refs.resolve(ref_id)
+                    if not rec or not rec.get("client_id"):
+                        return self._send_json(404, {"error": "Phone record not found"})
+                    cid = str(rec["client_id"])
+                res = self.engine.rename_web_client(cid, str(body.get("custom_name") or ""))
+                return self._send_json(200, {"ok": True, "custom_name": res.get("custom_name", "")})
+
+            if path == "/api/network/copy_target":
+                sid = str(body.get("session_id") or "")
+                ref_id = str(body.get("ref_id") or "")
+                target_kind = str(body.get("target") or "")
+                share_id = str(body.get("share_id") or "")
+                if target_kind.strip().lower() in ("remote_dav", "remote_link") and not sid and ref_id:
+                    rec = self.engine.device_refs.resolve(ref_id)
+                    if not rec or not rec.get("ip"):
+                        return self._send_json(404, {"error": "Remote device expired"})
+                    slug = share_id.strip("/")
+                    val = f"http://{rec['ip']}:{int(rec.get('port') or 38526)}/dav/" + (f"{slug}/" if slug else "")
+                else:
+                    val = self.engine.get_copy_target_value(target_kind, share_id=share_id, session_id=sid)
+                return self._send_json(200, {"ok": True, "value": val})
+
+            if path == "/api/security/reveal_pin":
+                return self._send_json(200, {"ok": True, "pin_code": str(self.engine.config.get("pin_code") or "")})
+
+            if path == "/api/open/data":
+                ok = self.engine.open_path(str(self.engine.data_dir))
+                return self._send_json(200, {"ok": ok})
 
             if path == "/api/system/net_diag":
                 from .net_diag import diagnose_lan_access
@@ -657,28 +719,53 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "error": "" if ok else msg})
 
             if path == "/api/webclient/send":
+                target_ip = str(body.get("target_ip") or "*")
+                target_cid = str(body.get("client_id") or "")
+                target_name = str(body.get("target_name") or "")
+                ref_id = str(body.get("ref_id") or "").strip()
+                if ref_id and ref_id != "*":
+                    rec = self.engine.device_refs.resolve(ref_id)
+                    if not rec:
+                        return self._send_json(404, {"error": "Phone session expired"})
+                    target_ip = str(rec.get("ip") or "*")
+                    target_cid = str(rec.get("client_id") or "")
+                    target_name = target_name or str(rec.get("name") or "Phone")
                 res = self.engine.send_paths_to_web_client(
                     paths=list(body.get("paths") or []),
-                    target_ip=str(body.get("target_ip") or "*"),
-                    target_client_id=str(body.get("client_id") or ""),
-                    target_name=str(body.get("target_name") or ""),
+                    target_ip=target_ip,
+                    target_client_id=target_cid,
+                    target_name=target_name,
                     message=str(body.get("message") or ""),
                 )
                 return self._send_json(200, res)
 
             if path == "/api/webclient/send_clipboard":
+                target_ip = str(body.get("target_ip") or "*")
+                target_cid = str(body.get("client_id") or "")
+                target_name = str(body.get("target_name") or "")
+                ref_id = str(body.get("ref_id") or "").strip()
+                if ref_id and ref_id != "*":
+                    rec = self.engine.device_refs.resolve(ref_id)
+                    if not rec:
+                        return self._send_json(404, {"error": "Phone session expired"})
+                    target_ip = str(rec.get("ip") or "*")
+                    target_cid = str(rec.get("client_id") or "")
+                    target_name = target_name or str(rec.get("name") or "Phone")
                 res = self.engine.send_clipboard_to_web_client(
                     text=str(body.get("text") or ""),
-                    target_ip=str(body.get("target_ip") or "*"),
-                    target_client_id=str(body.get("client_id") or ""),
-                    target_name=str(body.get("target_name") or ""),
+                    target_ip=target_ip,
+                    target_client_id=target_cid,
+                    target_name=target_name,
                 )
                 return self._send_json(200, res)
 
             if path == "/api/clipboard/send":
-                peer = self.engine.discovery.get_peer(str(body.get("peer_id") or ""))
-                host = peer["host"] if peer else str(body.get("host") or "")
-                port = int(peer["share_port"]) if peer else int(body.get("port") or 38526)
+                peer_id = str(body.get("peer_id") or "")
+                peer = self.engine.discovery.get_peer(peer_id) if peer_id else None
+                if peer:
+                    host, port = peer["host"], int(peer["share_port"])
+                else:
+                    host, port, _ = self._resolve_endpoint(body)
                 res = self.engine.send_clipboard(host, port, str(body.get("text") or ""), pin=str(body.get("pin") or ""))
                 return self._send_json(200, {"ok": True, **res})
 
@@ -707,45 +794,28 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": True})
 
             if path == "/api/remote/shares":
-                res = self.engine.remote_shares(
-                    str(body.get("host") or ""),
-                    int(body.get("port") or 38526),
-                    pin=str(body.get("pin") or ""),
-                )
+                host, port, _ = self._resolve_endpoint(body)
+                res = self.engine.remote_shares(host, port, pin=str(body.get("pin") or ""))
                 return self._send_json(200, {"ok": True, **res})
 
             if path == "/api/remote/browse":
-                res = self.engine.remote_browse(
-                    str(body.get("host") or ""),
-                    int(body.get("port") or 38526),
-                    str(body.get("share_id") or ""),
-                    subpath=str(body.get("path") or ""),
-                    pin=str(body.get("pin") or ""),
-                )
+                host, port, _ = self._resolve_endpoint(body)
+                res = self.engine.remote_browse(host, port, str(body.get("share_id") or ""), subpath=str(body.get("path") or ""), pin=str(body.get("pin") or ""))
                 return self._send_json(200, {"ok": True, **res})
 
             if path == "/api/remote/mkdir":
-                res = self.engine.remote_mkdir(
-                    str(body.get("host") or ""), int(body.get("port") or 38526),
-                    str(body.get("share_id") or ""), str(body.get("path") or ""),
-                    str(body.get("name") or ""), pin=str(body.get("pin") or ""),
-                )
+                host, port, _ = self._resolve_endpoint(body)
+                res = self.engine.remote_mkdir(host, port, str(body.get("share_id") or ""), str(body.get("path") or ""), str(body.get("name") or ""), pin=str(body.get("pin") or ""))
                 return self._send_json(200, {"ok": True, **res})
 
             if path == "/api/remote/rename":
-                res = self.engine.remote_rename(
-                    str(body.get("host") or ""), int(body.get("port") or 38526),
-                    str(body.get("share_id") or ""), str(body.get("path") or ""),
-                    str(body.get("new_name") or ""), pin=str(body.get("pin") or ""),
-                )
+                host, port, _ = self._resolve_endpoint(body)
+                res = self.engine.remote_rename(host, port, str(body.get("share_id") or ""), str(body.get("path") or ""), str(body.get("new_name") or ""), pin=str(body.get("pin") or ""))
                 return self._send_json(200, {"ok": True, **res})
 
             if path == "/api/remote/delete":
-                res = self.engine.remote_delete(
-                    str(body.get("host") or ""), int(body.get("port") or 38526),
-                    str(body.get("share_id") or ""), str(body.get("path") or ""),
-                    pin=str(body.get("pin") or ""),
-                )
+                host, port, _ = self._resolve_endpoint(body)
+                res = self.engine.remote_delete(host, port, str(body.get("share_id") or ""), str(body.get("path") or ""), pin=str(body.get("pin") or ""))
                 return self._send_json(200, {"ok": True, **res})
 
             if path == "/api/remote/upload":
@@ -754,18 +824,14 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                     paths = self._pick_files()
                 if not paths:
                     return self._send_json(200, {"ok": True, "uploaded": []})
-                res = self.engine.remote_upload_paths(
-                    str(body.get("host") or ""), int(body.get("port") or 38526),
-                    str(body.get("share_id") or ""), str(body.get("path") or ""),
-                    paths, pin=str(body.get("pin") or ""),
-                )
+                host, port, _ = self._resolve_endpoint(body)
+                res = self.engine.remote_upload_paths(host, port, str(body.get("share_id") or ""), str(body.get("path") or ""), paths, pin=str(body.get("pin") or ""))
                 return self._send_json(200, res)
 
             if path == "/api/remote/copy":
+                host, port, pname = self._resolve_endpoint(body)
                 res = self.engine.copy_from_remote_share(
-                    host=str(body.get("host") or ""),
-                    port=int(body.get("port") or 38526),
-                    peer_name=str(body.get("peer_name") or body.get("host") or "Remote"),
+                    host=host, port=port, peer_name=pname,
                     share_id=str(body.get("share_id") or ""),
                     subpath=str(body.get("path") or ""),
                     share_name=str(body.get("share_name") or "Shared"),
@@ -775,8 +841,20 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": True, **res})
 
             if path == "/api/settings/update":
-                cfg = self.engine.update_settings(body)
-                return self._send_json(200, {"ok": True, "config": cfg, "state": self.engine.get_full_state()})
+                patch = dict(body)
+                if "bind_interface_ref" in patch:
+                    bref = str(patch.pop("bind_interface_ref") or "auto")
+                    if bref == "auto":
+                        patch["bind_interface"] = "auto"
+                    else:
+                        rec = self.engine.device_refs.resolve(bref)
+                        if rec and rec.get("ip"):
+                            patch["bind_interface"] = str(rec["ip"])
+                if not str(patch.get("pin_code") or "").strip():
+                    patch.pop("pin_code", None)
+                self.engine.update_settings(patch)
+                full = self.engine.get_full_state()
+                return self._send_json(200, {"ok": True, "config": full["config"], "state": full})
 
             if path == "/api/history/clear":
                 self.engine.clear_history()
@@ -787,11 +865,8 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
                 return self._send_json(200, {"ok": ok})
 
             if path == "/api/open/webdav":
-                res = self.engine.open_webdav_in_explorer(
-                    str(body.get("host") or ""),
-                    int(body.get("port") or 38526),
-                    slug=str(body.get("slug") or ""),
-                )
+                host, port, _ = self._resolve_endpoint(body)
+                res = self.engine.open_webdav_in_explorer(host, port, slug=str(body.get("slug") or ""))
                 return self._send_json(200, res)
 
             if path == "/api/firewall/allow":
@@ -804,9 +879,9 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
 
             return self._send_json(404, {"error": "Unknown endpoint"})
         except ValueError as exc:
-            return self._send_json(400, {"error": str(exc)})
+            return self._send_json(400, {"error": self.engine.redactor.sanitize_error(exc)})
         except Exception as exc:
-            return self._send_json(500, {"error": str(exc)})
+            return self._send_json(500, {"error": self.engine.redactor.sanitize_error(exc)})
 
     def _serve_ui(self, filename: str, content_type: str) -> None:
         fpath = get_resource_dir() / "web" / filename
@@ -818,8 +893,12 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
             html = data.decode("utf-8", errors="replace")
             html = html.replace('href="/app.css"', f'href="/app.css?v={ver}"')
             html = html.replace(
+                "</head>",
+                f'  <meta name="copyfi-ui-ver" content="{ver}" />\n  <meta name="copyfi-csrf" content="{self.server.session_token}" />\n</head>',
+            )
+            html = html.replace(
                 '<script src="/app.js"></script>',
-                f'<script>window.__COPYFI_UI_VER__="{ver}";</script>\n  <script src="/app.js?v={ver}"></script>',
+                f'<script src="/app.js?v={ver}"></script>',
             )
             data = html.encode("utf-8")
         self._send_file(data, content_type, cache="no-store, no-cache, must-revalidate, max-age=0")
@@ -829,8 +908,8 @@ class LocalControlHandler(http.server.BaseHTTPRequestHandler):
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store, no-cache")
             self.send_header("Connection", "keep-alive")
+            self.server.headers_policy.apply(self, is_document=False, no_store=True)
             self.end_headers()
             hello = json.dumps({"ui_version": _get_desktop_ui_version()}, separators=(",", ":"))
             self.wfile.write(f"event: hello\ndata: {hello}\n\n".encode("utf-8"))

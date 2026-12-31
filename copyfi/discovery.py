@@ -19,9 +19,9 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 from . import APP_NAME, APP_VERSION, MULTICAST_GROUP, PROTOCOL_VERSION
 from .utils import get_primary_ip, list_network_interfaces
 
-PEER_TTL_SECONDS = 18.0
-LAN_DEVICE_TTL_SECONDS = 300.0
-ANNOUNCE_INTERVAL_SECONDS = 3.5
+PEER_TTL_SECONDS = 9.0
+LAN_DEVICE_TTL_SECONDS = 180.0
+ANNOUNCE_INTERVAL_SECONDS = 2.0
 
 # Standard NetBIOS Node Status (NBSTAT) query packet for UDP port 137
 _NBSTAT_QUERY = (
@@ -484,7 +484,7 @@ class DiscoveryService:
 
     def _prune_loop(self) -> None:
         while not self._stop.is_set():
-            self._stop.wait(4.0)
+            self._stop.wait(2.0)
             now = time.time()
             removed_peer = False
             removed_lan = False

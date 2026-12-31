@@ -667,6 +667,16 @@ input, select, textarea { user-select: text; }
   .workspace { grid-template-columns: 220px 1fr; }
   .exp-grid { grid-template-columns: 1fr; }
   .settings-two { grid-template-columns: 1fr; }
+  .toolbar { flex-wrap: wrap; gap: 4px; }
+  .conn-strip { width: 100%; margin-left: 0; }
+}
+@media (max-width: 760px) {
+  .workspace { grid-template-columns: 1fr; }
+  .left-pane { border-right: none; border-bottom: 1px solid #C8C8C8; max-height: 280px; overflow-y: auto; }
+  .section-bar { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .classic-table { display: block; overflow-x: auto; white-space: nowrap; }
+  .statusbar { flex-wrap: wrap; gap: 6px; height: auto; padding: 4px 8px; }
+  .sb-right { margin-left: 0; }
 }
 
 /* Right-click Context Menu */

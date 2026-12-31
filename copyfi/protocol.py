@@ -354,6 +354,12 @@ def send_manifest_http(
                 path_only = f"/api/transfer/upload/{remote_tid}"
                 conn = http.client.HTTPConnection(host, int(port), timeout=60.0)
                 try:
+                    conn.connect()
+                    try:
+                        import socket as _sock
+                        conn.sock.setsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
                     hdrs = _auth_headers(session, "POST", path_only, pin=pin)
                     hdrs["Content-Type"] = "application/octet-stream"
                     hdrs["Content-Length"] = "0"
@@ -361,7 +367,7 @@ def send_manifest_http(
                     resp = conn.getresponse()
                     raw = resp.read()
                     if resp.status >= 400:
-                        raise RuntimeError(raw.decode("utf-8", errors="ignore") or f"HTTP {resp.status}")
+                        raise RuntimeError(raw.decode("utf-8", errors="ignore") or f"Upload failed ({resp.status})")
                 finally:
                     conn.close()
                 with bytes_lock:
@@ -370,65 +376,97 @@ def send_manifest_http(
                 _report(rel, force=True)
                 return
 
-            with abs_path.open("rb") as f:
-                f.seek(offset)
-                cur_offset = offset
-                while cur_offset < size:
-                    if cancel_ev.is_set():
-                        raise InterruptedError("Cancelled")
-                    if pause_ev.is_set():
-                        raise _PausedError()
-                    plain = f.read(BLOCK_SIZE)
-                    if not plain:
-                        break
-                    is_final = (cur_offset + len(plain)) >= size
-                    qs = urllib.parse.urlencode({
-                        "relpath": rel,
-                        "size": str(size),
-                        "offset": str(cur_offset),
-                        "final": "1" if is_final else "0",
-                        "sha256": sha if is_final else "",
-                    })
-                    path_only = f"/api/transfer/upload/{remote_tid}"
-                    hdrs = _auth_headers(session, "POST", path_only, pin=pin)
-                    if use_enc:
-                        aad = f"{remote_tid}|{rel}|{cur_offset}".encode("utf-8")
-                        nonce_hex, tag_hex, body_bytes = encrypt_block(enc_key, plain, aad=aad)
-                        hdrs["Content-Type"] = "application/octet-stream"
-                        hdrs["X-CopyFi-Enc"] = "aes256-gcm"
-                        hdrs["X-CopyFi-Nonce"] = nonce_hex
-                        hdrs["X-CopyFi-Tag"] = tag_hex
-                        hdrs["X-CopyFi-PlainLen"] = str(len(plain))
-                    else:
-                        body_bytes = plain
-                        hdrs["Content-Type"] = "application/octet-stream"
-                    hdrs["Content-Length"] = str(len(body_bytes))
+            def _open_keepalive() -> http.client.HTTPConnection:
+                c = http.client.HTTPConnection(host, int(port), timeout=120.0)
+                c.connect()
+                try:
+                    import socket as _sock
+                    c.sock.setsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+                return c
 
-                    conn = http.client.HTTPConnection(host, int(port), timeout=120.0)
-                    try:
-                        conn.request("POST", f"{path_only}?{qs}", body=body_bytes, headers=hdrs)
-                        resp = conn.getresponse()
-                        raw = resp.read()
-                        if resp.status == 423:
+            conn: Optional[http.client.HTTPConnection] = None
+            try:
+                with abs_path.open("rb") as f:
+                    f.seek(offset)
+                    cur_offset = offset
+                    while cur_offset < size:
+                        if cancel_ev.is_set():
+                            raise InterruptedError("Cancelled")
+                        if pause_ev.is_set():
                             raise _PausedError()
-                        if resp.status >= 400:
-                            try:
-                                err = json.loads(raw.decode("utf-8")).get("error")
-                            except Exception:
-                                err = raw.decode("utf-8", errors="ignore")
-                            raise RuntimeError(err or f"Upload failed (HTTP {resp.status})")
-                    finally:
-                        conn.close()
+                        plain = f.read(BLOCK_SIZE)
+                        if not plain:
+                            break
+                        is_final = (cur_offset + len(plain)) >= size
+                        qs = urllib.parse.urlencode({
+                            "relpath": rel,
+                            "size": str(size),
+                            "offset": str(cur_offset),
+                            "final": "1" if is_final else "0",
+                            "sha256": sha if is_final else "",
+                        })
+                        path_only = f"/api/transfer/upload/{remote_tid}"
+                        hdrs = _auth_headers(session, "POST", path_only, pin=pin)
+                        hdrs["Connection"] = "keep-alive"
+                        if use_enc:
+                            aad = f"{remote_tid}|{rel}|{cur_offset}".encode("utf-8")
+                            nonce_hex, tag_hex, body_bytes = encrypt_block(enc_key, plain, aad=aad)
+                            hdrs["Content-Type"] = "application/octet-stream"
+                            hdrs["X-CopyFi-Enc"] = "aes256-gcm"
+                            hdrs["X-CopyFi-Nonce"] = nonce_hex
+                            hdrs["X-CopyFi-Tag"] = tag_hex
+                            hdrs["X-CopyFi-PlainLen"] = str(len(plain))
+                        else:
+                            body_bytes = plain
+                            hdrs["Content-Type"] = "application/octet-stream"
+                        hdrs["Content-Length"] = str(len(body_bytes))
 
-                    cur_offset += len(plain)
-                    with bytes_lock:
-                        bytes_map[rel] = cur_offset
-                    job_store.update_file_progress(
-                        transfer_id, rel, cur_offset,
-                        status="completed" if is_final else "partial",
-                        force_flush=is_final,
-                    )
-                    _report(rel, force=is_final)
+                        for attempt in range(2):
+                            try:
+                                if conn is None:
+                                    conn = _open_keepalive()
+                                conn.request("POST", f"{path_only}?{qs}", body=body_bytes, headers=hdrs)
+                                resp = conn.getresponse()
+                                raw = resp.read()
+                                if resp.status == 423:
+                                    raise _PausedError()
+                                if resp.status >= 400:
+                                    try:
+                                        err = json.loads(raw.decode("utf-8")).get("error")
+                                    except Exception:
+                                        err = raw.decode("utf-8", errors="ignore")
+                                    raise RuntimeError(err or "Upload failed")
+                                if (resp.getheader("Connection") or "").lower() == "close":
+                                    conn.close()
+                                    conn = None
+                                break
+                            except (http.client.HTTPException, ConnectionResetError, BrokenPipeError, OSError):
+                                if conn is not None:
+                                    try:
+                                        conn.close()
+                                    except OSError:
+                                        pass
+                                    conn = None
+                                if attempt == 1:
+                                    raise
+
+                        cur_offset += len(plain)
+                        with bytes_lock:
+                            bytes_map[rel] = cur_offset
+                        job_store.update_file_progress(
+                            transfer_id, rel, cur_offset,
+                            status="completed" if is_final else "partial",
+                            force_flush=is_final,
+                        )
+                        _report(rel, force=is_final)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
 
             with bytes_lock:
                 files_done[0] += 1

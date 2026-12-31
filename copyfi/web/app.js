@@ -1,6 +1,177 @@
 (() => {
   "use strict";
 
+  class SecurityContext {
+    constructor() {
+      this._csrfToken = this._readMeta("copyfi-csrf");
+      this._uiVersion = this._readMeta("copyfi-ui-ver");
+    }
+
+    _readMeta(name) {
+      const node = document.querySelector(`meta[name="${name}"]`);
+      return node ? String(node.getAttribute("content") || "") : "";
+    }
+
+    get csrfToken() {
+      return this._csrfToken;
+    }
+
+    get uiVersion() {
+      return this._uiVersion;
+    }
+
+    buildHeaders(extra = {}, includeCsrf = false) {
+      const headers = { ...extra };
+      if (includeCsrf && this._csrfToken) headers["X-CopyFi-Token"] = this._csrfToken;
+      return headers;
+    }
+  }
+
+  class CopyFiApiClient {
+    constructor(securityContext) {
+      this._sec = securityContext;
+    }
+
+    async request(path, body = null) {
+      const opts = body !== null
+        ? {
+            method: "POST",
+            credentials: "same-origin",
+            headers: this._sec.buildHeaders({ "Content-Type": "application/json" }, true),
+            body: JSON.stringify(body),
+          }
+        : { method: "GET", credentials: "same-origin" };
+      const res = await fetch(path, opts);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      return json;
+    }
+  }
+
+  class RemoteShareState {
+    constructor() {
+      this.reset();
+    }
+
+    reset() {
+      this.sessionId = "";
+      this.refId = "";
+      this.peerName = "";
+      this.shareId = "";
+      this.shareName = "";
+      this.path = "";
+      this.shares = [];
+      this.entries = [];
+      this.access = "read";
+      this.allowUpload = false;
+      this.allowDelete = false;
+    }
+
+    hasTarget() {
+      return Boolean(this.sessionId || this.refId);
+    }
+
+    endpointPayload() {
+      const payload = {};
+      if (this.sessionId) payload.session_id = this.sessionId;
+      if (this.refId) payload.ref_id = this.refId;
+      return payload;
+    }
+  }
+
+  class PrivacyCopyService {
+    constructor(apiClient, notify) {
+      this._api = apiClient;
+      this._notify = notify;
+    }
+
+    async copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      this._notify("success", "Copied to clipboard");
+    }
+
+    async copyTarget(target, opts = {}) {
+      try {
+        const res = await this._api.request("/api/network/copy_target", {
+          target,
+          share_id: opts.share_id || "",
+          session_id: opts.session_id || "",
+          ref_id: opts.ref_id || "",
+        });
+        if (!res.value) throw new Error("Nothing available to copy");
+        await this.copyText(res.value);
+      } catch (err) {
+        this._notify("error", err.message);
+      }
+    }
+  }
+
+  class PinFieldController {
+    constructor(apiClient, inputGetter, toggleGetter, notify) {
+      this._api = apiClient;
+      this._getInput = inputGetter;
+      this._getToggle = toggleGetter;
+      this._notify = notify;
+      this._revealed = false;
+    }
+
+    reset() {
+      const inp = this._getInput();
+      const btn = this._getToggle();
+      this._revealed = false;
+      if (inp) {
+        inp.value = "";
+        inp.type = "password";
+      }
+      if (btn) btn.textContent = "Show";
+    }
+
+    async toggle() {
+      const inp = this._getInput();
+      const btn = this._getToggle();
+      if (!inp || !btn) return;
+      if (this._revealed) {
+        this.reset();
+        return;
+      }
+      try {
+        const res = await this._api.request("/api/security/reveal_pin", {});
+        inp.value = res.pin_code || "";
+        inp.type = "text";
+        btn.textContent = "Hide";
+        this._revealed = true;
+      } catch (err) {
+        this._notify("error", err.message);
+      }
+    }
+
+    generateRandom() {
+      const inp = this._getInput();
+      const btn = this._getToggle();
+      if (!inp) return;
+      const arr = new Uint32Array(1);
+      crypto.getRandomValues(arr);
+      inp.value = String(100000 + (arr[0] % 900000));
+      inp.type = "text";
+      if (btn) btn.textContent = "Hide";
+      this._revealed = true;
+    }
+  }
+
+  const securityCtx = new SecurityContext();
+  const apiClient = new CopyFiApiClient(securityCtx);
+
   const state = {
     data: null,
     selectedPart: null, // partition object for Details & Explorer open
@@ -16,7 +187,7 @@
     offerDestMap: {},
     lastReceiveDest: "",
     pendingWebClientReq: null,
-    remote: { host: "", port: 38526, peerName: "", shareId: "", shareName: "", path: "", shares: [], entries: [] },
+    remote: new RemoteShareState(),
     logs: [],
     ctxTargetPaths: [],
     ctxPrimaryPath: "",
@@ -83,15 +254,7 @@
     return m < 60 ? `${m}m ${v % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
   }
 
-  async function api(path, body = null) {
-    const opts = body !== null
-      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
-      : { method: "GET" };
-    const res = await fetch(path, opts);
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-    return json;
-  }
+  const api = (path, body = null) => apiClient.request(path, body);
 
   function toast(level, msg) {
     const el = document.createElement("div");
@@ -102,12 +265,10 @@
     $("sbStatus").textContent = msg.slice(0, 60);
   }
 
-  async function copyText(t) {
-    try { await navigator.clipboard.writeText(t); } catch {
-      const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
-    }
-    toast("success", "Copied to clipboard");
-  }
+  const privacyCopy = new PrivacyCopyService(apiClient, toast);
+  const pinController = new PinFieldController(apiClient, () => $("setPinCode"), () => $("btnTogglePin"), toast);
+  const copyText = (t) => privacyCopy.copyText(t);
+  const copyTarget = (target, opts = {}) => privacyCopy.copyTarget(target, opts);
 
   function openModal(id) {
     closeMenus();
@@ -115,6 +276,7 @@
     document.querySelectorAll(".win-modal").forEach((m) => m.classList.toggle("hidden", m.id !== id));
   }
   function closeModals() {
+    pinController.reset();
     $("modalBg").classList.add("hidden");
     document.querySelectorAll(".win-modal").forEach((m) => m.classList.add("hidden"));
   }
@@ -139,19 +301,22 @@
   function autoLoadActivePeerShares(force = false) {
     const sess = getActiveSession();
     if (!sess) return;
-    if (force || !state.remote.host || state.remote.host !== sess.peer_host || Number(state.remote.port) !== Number(sess.peer_port)) {
-      loadRemoteShares(sess.peer_host, sess.peer_port, sess.peer_name, true);
+    if (force || state.remote.sessionId !== sess.session_id) {
+      loadRemoteShares({ sessionId: sess.session_id, peerName: sess.peer_name }, true);
     }
   }
 
-  async function openRemoteInExplorerOnly(host, port, slug = "") {
+  async function openRemoteInExplorerOnly({ sessionId = "", refId = "", slug = "" }) {
     try {
-      const res = await api("/api/open/webdav", { host, port, slug });
+      const payload = { slug };
+      if (sessionId) payload.session_id = sessionId;
+      if (refId) payload.ref_id = refId;
+      const res = await api("/api/open/webdav", payload);
       if (res.ok) {
-        toast("success", `Opened ${res.path} in Windows Explorer`);
+        toast("success", "Opened shared drive in Windows Explorer");
       } else if (res.needs_webclient) {
-        state.pendingWebClientReq = { host, port, slug };
-        $("wcUncPath").textContent = res.path;
+        state.pendingWebClientReq = payload;
+        $("wcUncPath").textContent = "Hidden for privacy";
         $("wcStatusMsg").textContent = "";
         openModal("modalWebClient");
       } else {
@@ -232,19 +397,19 @@
 
   function renderHeader() {
     const { config, network, bluetooth, system } = state.data;
-    $("topSelfLabel").textContent = `${config.device_name} — ${network.primary_ip}:${network.share_port}`;
-    $("sbLan").textContent = `LAN: ${network.primary_ip}:${network.share_port}`;
+    $("topSelfLabel").textContent = `${config.device_name} · Online`;
+    $("sbLan").textContent = `Network: ${network.https_active ? "HTTPS Protected" : "Connected"}`;
     if ($("sbAdmin")) $("sbAdmin").textContent = system.is_admin ? "Mode: Administrator" : "Mode: Standard";
-    $("sbEnc").textContent = (config.encrypt_transfers && system.enc_supported) ? "Encryption: AES-256-GCM" : "Auth: HMAC-SHA256";
+    $("sbEnc").textContent = (config.encrypt_transfers && system.enc_supported) ? "Security: Encrypted" : "Security: Protected";
     const btNames = { ready: "Ready", disabled: "Off", "no-adapter": "No Adapter", "radio-off": "Radio Off", standby: "Wizard Mode", unsupported: "Unsupported" };
     $("sbBt").textContent = `Bluetooth: ${btNames[bluetooth.status] || bluetooth.status}`;
     $("btStateNote").textContent = bluetooth.error ? `(${bluetooth.error})` : `(${btNames[bluetooth.status] || "OK"})`;
-    $("sbData").textContent = `Data: ${system.data_dir}`;
+    $("sbData").textContent = `Storage: ${system.storage_mode || "Portable"}`;
 
-    if ($("qrUrlText")) $("qrUrlText").textContent = network.web_url;
-    $("davWinUrl").textContent = network.webdav_url;
-    $("davMacUrl").textContent = network.webdav_url;
-    $("davLinuxUrl").textContent = network.webdav_linux;
+    if ($("qrUrlText")) $("qrUrlText").textContent = "Hidden for privacy";
+    $("davWinUrl").textContent = "Hidden for privacy";
+    $("davMacUrl").textContent = "Hidden for privacy";
+    $("davLinuxUrl").textContent = "Hidden for privacy";
 
     const activeSess = getActiveSession();
     const webClients = state.data.web_clients || [];
@@ -252,8 +417,8 @@
     const nonRouterCount = lanDevices.filter((d) => !d.is_router).length;
     if (activeSess) {
       $("connDot").className = "conn-dot on";
-      $("connTitle").textContent = `Connected: ${activeSess.peer_name} (${activeSess.peer_host})`;
-      $("connSub").textContent = `Code ${activeSess.sas_code} · ${activeSess.encrypted ? "AES-256-GCM" : "HMAC"} · ${(activeSess.roles || []).join(", ")}`;
+      $("connTitle").textContent = `Connected: ${activeSess.peer_name}`;
+      $("connSub").textContent = `Code ${activeSess.sas_code} · ${activeSess.encrypted ? "Encrypted" : "Protected"} · ${(activeSess.roles || []).join(", ")}`;
       $("btnStripPair").classList.add("hidden");
       $("connPairedActs").classList.remove("hidden");
       if ($("connWebActs")) $("connWebActs").classList.add("hidden");
@@ -261,7 +426,7 @@
       const wc = webClients[0];
       const more = webClients.length > 1 ? ` +${webClients.length - 1} more` : "";
       $("connDot").className = "conn-dot web";
-      $("connTitle").textContent = `Connected (Web Drop): ${wc.name || wc.device_hint} (${wc.ip})${more}`;
+      $("connTitle").textContent = `Connected (Web Drop): ${wc.name || wc.device_hint}${more}`;
       $("connSub").textContent = wc.active_transfer
         ? `Transfer in progress · ${nonRouterCount} device(s) on Wi-Fi`
         : `${wc.device_hint || "Browser"} connected · ${nonRouterCount} device(s) on Wi-Fi`;
@@ -287,7 +452,7 @@
     $("recoveryBar").classList.toggle("hidden", resCount === 0);
     $("recoveryText").textContent = `${resCount} paused / interrupted transfer(s) found — resume from exact byte offset.`;
     renderWebApprovalBar();
-    if ($("mdnsUrlText")) $("mdnsUrlText").textContent = network.mdns_url || "—";
+    if ($("mdnsUrlText")) $("mdnsUrlText").textContent = "Hidden for privacy";
   }
 
   function renderWebApprovalBar() {
@@ -299,8 +464,8 @@
       return;
     }
     const req = pending[0];
-    $("webApprovalText").textContent = `${req.name || req.device_hint || "Phone"} (${req.ip}) wants to connect to CopyFi Web Drop.` + (pending.length > 1 ? ` (+${pending.length - 1} more)` : "");
-    bar.dataset.clientId = req.client_id;
+    $("webApprovalText").textContent = `${req.name || req.device_hint || "Phone"} wants to connect to CopyFi Web Drop.` + (pending.length > 1 ? ` (+${pending.length - 1} more)` : "");
+    bar.dataset.refId = req.ref_id || "";
     bar.classList.remove("hidden");
   }
 
@@ -597,86 +762,88 @@
     const countUnique = Math.max(peers.length + webClients.length, lanDevices.length);
     $("miniPeerCount").textContent = String(countUnique + bt.length);
 
-    const findSess = (p) => sessions.find((s) => s.peer_id === p.device_id || (s.peer_host === p.host && Number(s.peer_port) === Number(p.share_port)));
+    const findSess = (p) => sessions.find((s) => s.peer_id === p.device_id);
 
-    // Network tab: CopyFi peers + connected Web Drop clients
+    // Network tab: CopyFi peers + connected Web Drop clients (zero IP/port/MAC exposure)
     const peerRows = peers.map((p) => {
       const s = findSess(p);
       return `<tr>
         <td><strong>${esc(p.device_name)}</strong> <span class="tag blue">CopyFi</span></td>
-        <td><code>${esc(p.host)}:${esc(p.share_port)}</code></td>
+        <td>${esc(p.os || "Desktop App")}</td>
         <td>${s ? `<span class="tag ok">Paired (${esc(s.sas_code)})</span>` : `<span class="tag warn">Not paired</span>`}</td>
         <td>
           ${s
             ? `<button class="win-btn ${s.session_id === activeId ? "primary" : ""}" data-use-sess="${esc(s.session_id)}">${s.session_id === activeId ? "Active" : "Select"}</button> <button class="win-btn danger" data-unpair="${esc(s.session_id)}">Unpair</button>`
-            : `<button class="win-btn primary" data-pair-peer="${esc(p.device_id)}">Pair &amp; Connect</button>`}
+            : `<button class="win-btn primary" data-pair-ref="${esc(p.ref_id)}" data-pair-peer="${esc(p.device_id)}" data-pair-name="${esc(p.device_name)}">Pair &amp; Connect</button>`}
         </td>
       </tr>`;
     });
-    const peerHosts = new Set(peers.map((p) => p.host));
-    const webRows = webClients.filter((w) => !peerHosts.has(w.ip)).map((w) => `<tr>
-      <td><strong>${esc(w.name || w.device_hint)}</strong> <span class="tag ok">Web Drop</span><div class="muted-inline">${esc(w.device_hint || "Browser")}</div></td>
-      <td><code>${esc(w.ip)}</code></td>
+    const peerRefSet = new Set(peers.map((p) => p.ref_id));
+    const webRows = webClients.filter((w) => !peerRefSet.has(w.ref_id)).map((w) => `<tr>
+      <td><strong>${esc(w.name || w.device_hint)}</strong> <span class="tag ok">Web Drop</span></td>
+      <td>${esc(w.device_hint || "Browser")}</td>
       <td>${w.active_transfer ? `<span class="tag blue">Transferring…</span>` : `<span class="tag ok">Connected (Browser)</span>`}</td>
       <td>
-        <button class="win-btn primary" data-send-web-ip="${esc(w.ip)}" data-send-web-cid="${esc(w.client_id || "")}" data-send-web-name="${esc(w.name || w.device_hint || w.ip)}">Share</button>
-        ${w.client_id ? `<button class="win-btn" data-rename-web-cid="${esc(w.client_id)}" data-rename-web-cur="${esc(w.name || "")}">Rename</button>` : ""}
+        <button class="win-btn primary" data-send-web-ref="${esc(w.ref_id || "")}" data-send-web-name="${esc(w.name || w.device_hint || "Phone")}">Share</button>
+        ${w.ref_id ? `<button class="win-btn" data-rename-web-ref="${esc(w.ref_id)}" data-rename-web-cur="${esc(w.name || "")}">Rename</button>` : ""}
         <button class="win-btn" data-cmd-inline="tab-tasks">Tasks</button>
         <button class="win-btn" data-cmd-inline="tab-explorer">QR / Shares</button>
       </td>
     </tr>`);
-    $("lanPeersTbody").innerHTML = [...peerRows, ...webRows].join("") || `<tr><td colspan="4" class="muted-inline" style="text-align:center;padding:14px;">No CopyFi app or active Web Drop connections yet. Check <strong>All Devices on Same Wi-Fi / LAN</strong> below, scan QR on your phone, or use <strong>Connect IP…</strong>.</td></tr>`;
+    $("lanPeersTbody").innerHTML = [...peerRows, ...webRows].join("") || `<tr><td colspan="4" class="muted-inline" style="text-align:center;padding:14px;">No CopyFi app or active Web Drop connections yet. Check <strong>All Devices on Same Wi-Fi / LAN</strong> below, scan QR on your phone, or use <strong>Connect Address…</strong>.</td></tr>`;
 
     // Network tab: ALL devices discovered on the same Wi-Fi / LAN network
     const allCountNote = $("allLanCountNote");
     if (allCountNote) {
-      const sub = (state.data.network && state.data.network.last_scan_subnet) || "";
       const scanning = state.data.network && state.data.network.scanning;
       allCountNote.textContent = scanning
-        ? `(Scanning ${sub || "Wi-Fi"}… ${lanDevices.length} found so far)`
-        : `(${lanDevices.length} device(s) found${sub ? ` on ${sub}` : ""})`;
+        ? `(Scanning Wi-Fi… ${lanDevices.length} found so far)`
+        : `(${lanDevices.length} device(s) found on local network)`;
     }
     const allLanTbody = $("allLanTbody");
     if (allLanTbody) {
       allLanTbody.innerHTML = lanDevices.length ? lanDevices.map((d) => {
         let badge = `<span class="tag">On Wi-Fi</span>`;
-        if (d.is_copyfi) badge = d.paired ? `<span class="tag ok">Paired (${esc(d.sas_code)})</span>` : `<span class="tag blue">CopyFi Ready</span>`;
-        else if (d.is_webdrop) badge = d.active_transfer ? `<span class="tag blue">Uploading / Active</span>` : `<span class="tag ok">Web Drop Connected</span>`;
-        else if (d.is_router) badge = `<span class="tag warn">Router / Gateway</span>`;
+        let category = d.is_router ? "Gateway" : "Wi-Fi / LAN";
+        if (d.is_copyfi) {
+          category = `CopyFi (${d.os || "Desktop"})`;
+          badge = d.paired ? `<span class="tag ok">Paired (${esc(d.sas_code)})</span>` : `<span class="tag blue">CopyFi Ready</span>`;
+        } else if (d.is_webdrop) {
+          category = "Web Drop Browser";
+          badge = d.active_transfer ? `<span class="tag blue">Uploading / Active</span>` : `<span class="tag ok">Web Drop Connected</span>`;
+        } else if (d.is_router) {
+          badge = `<span class="tag warn">Router / Gateway</span>`;
+        }
         const acts = [];
-        if (d.is_copyfi && !d.paired) acts.push(`<button class="win-btn primary" data-pair-peer="${esc(d.device_id)}">Pair &amp; Connect</button>`);
+        if (d.is_copyfi && !d.paired) acts.push(`<button class="win-btn primary" data-pair-ref="${esc(d.ref_id)}" data-pair-name="${esc(d.name)}">Pair &amp; Connect</button>`);
         else if (d.is_copyfi && d.paired) acts.push(`<button class="win-btn" data-use-sess="${esc(d.session_id)}">${d.session_id === activeId ? "Active" : "Select"}</button>`);
         else if (d.is_webdrop) {
-          acts.push(`<button class="win-btn primary" data-send-web-ip="${esc(d.ip)}" data-send-web-cid="${esc(d.client_id || "")}" data-send-web-name="${esc(d.name || d.ip)}">Share</button>`);
+          acts.push(`<button class="win-btn primary" data-send-web-ref="${esc(d.ref_id || "")}" data-send-web-name="${esc(d.name || "Phone")}">Share</button>`);
           acts.push(`<button class="win-btn" data-cmd-inline="tab-tasks">View Tasks</button>`);
-        }
-        else if (!d.is_router) {
-          acts.push(`<button class="win-btn" data-probe-ip="${esc(d.ip)}">Check CopyFi</button>`);
+        } else if (!d.is_router) {
+          acts.push(`<button class="win-btn" data-probe-ref="${esc(d.ref_id)}" data-probe-name="${esc(d.name)}">Check CopyFi</button>`);
           acts.push(`<button class="win-btn" data-cmd-inline="tab-explorer">Phone QR</button>`);
         }
-        acts.push(`<button class="win-btn" data-copy-ip="${esc(d.ip)}">Copy IP</button>`);
         return `<tr>
           <td><strong>${esc(d.name)}</strong><div class="muted-inline">${esc(d.device_hint || "")}</div></td>
-          <td><code>${esc(d.ip)}${d.is_copyfi ? `:${esc(d.share_port)}` : ""}</code></td>
-          <td><code>${esc(d.mac || "—")}</code></td>
+          <td>${esc(category)}</td>
           <td>${badge}</td>
           <td class="inline-row">${acts.join(" ")}</td>
         </tr>`;
-      }).join("") : `<tr><td colspan="5" class="muted-inline" style="text-align:center;padding:12px;">Click <strong>Refresh Wi-Fi Scan</strong> to find all devices on the same Wi-Fi/LAN network.</td></tr>`;
+      }).join("") : `<tr><td colspan="4" class="muted-inline" style="text-align:center;padding:12px;">Click <strong>Refresh Wi-Fi Scan</strong> to find all devices on the same Wi-Fi/LAN network.</td></tr>`;
     }
 
-    // Bluetooth table
+    // Bluetooth table (no raw Bluetooth MAC address)
     $("btDevicesTbody").innerHTML = bt.length ? bt.map((d) => `<tr>
       <td><strong>${esc(d.name)}</strong></td>
-      <td><code>${esc(d.address)}</code></td>
       <td><span class="tag">${esc(d.kind)}</span> ${d.paired ? `<span class="tag ok">Paired</span>` : ""}</td>
       <td>
-        <button class="win-btn primary" data-bt-send="${esc(d.address)}" data-bt-name="${esc(d.name)}">Send (CopyFi)</button>
+        <button class="win-btn primary" data-bt-ref="${esc(d.ref_id)}" data-bt-name="${esc(d.name)}">Send (CopyFi)</button>
         <button class="win-btn" data-cmd="bt-send">Windows Send</button>
       </td>
-    </tr>`).join("") : `<tr><td colspan="4" class="muted-inline" style="text-align:center;padding:12px;">Click <strong>Scan Bluetooth</strong> to list paired/nearby devices.</td></tr>`;
+    </tr>`).join("") : `<tr><td colspan="3" class="muted-inline" style="text-align:center;padding:12px;">Click <strong>Scan Bluetooth</strong> to list paired/nearby devices.</td></tr>`;
 
-    // Left Devices tab compact list (CopyFi + Web Drop + all LAN devices)
+    // Left Devices tab compact list (zero IP/MAC/BT address)
     $("leftDevicesList").innerHTML = [
       ...lanDevices.map((d) => {
         const tag = d.is_copyfi
@@ -687,66 +854,66 @@
               ? `<span class="tag warn">Router</span>`
               : `<span class="tag">Wi-Fi</span>`;
         const btn = d.is_copyfi
-          ? (d.paired ? `<button class="win-btn" data-use-sess="${esc(d.session_id)}">Use</button> <button class="win-btn danger" data-unpair="${esc(d.session_id)}">Unpair</button>` : `<button class="win-btn primary" data-pair-peer="${esc(d.device_id)}">Pair</button>`)
+          ? (d.paired ? `<button class="win-btn" data-use-sess="${esc(d.session_id)}">Use</button> <button class="win-btn danger" data-unpair="${esc(d.session_id)}">Unpair</button>` : `<button class="win-btn primary" data-pair-ref="${esc(d.ref_id)}" data-pair-name="${esc(d.name)}">Pair</button>`)
           : d.is_webdrop
-            ? `<button class="win-btn primary" data-send-web-ip="${esc(d.ip)}" data-send-web-cid="${esc(d.client_id || "")}" data-send-web-name="${esc(d.name || d.ip)}">Share</button> <button class="win-btn" data-cmd-inline="tab-tasks">Tasks</button>`
-            : (!d.is_router ? `<button class="win-btn" data-probe-ip="${esc(d.ip)}">Check</button>` : "");
+            ? `<button class="win-btn primary" data-send-web-ref="${esc(d.ref_id || "")}" data-send-web-name="${esc(d.name || "Phone")}">Share</button> <button class="win-btn" data-cmd-inline="tab-tasks">Tasks</button>`
+            : (!d.is_router ? `<button class="win-btn" data-probe-ref="${esc(d.ref_id)}" data-probe-name="${esc(d.name)}">Check</button>` : "");
         return `<div class="c-item">
           <div class="c-item-top"><span>${esc(d.name)}</span>${tag}</div>
-          <div class="c-item-sub">${esc(d.ip)}${d.mac ? ` · ${esc(d.mac)}` : ""}</div>
+          <div class="c-item-sub">${esc(d.device_hint || "Local Network")}</div>
           ${btn}
         </div>`;
       }),
-      ...bt.map((d) => `<div class="c-item"><div class="c-item-top"><span>${esc(d.name)}</span><span class="tag">BT</span></div><div class="c-item-sub">${esc(d.address)}</div></div>`),
+      ...bt.map((d) => `<div class="c-item"><div class="c-item-top"><span>${esc(d.name)}</span><span class="tag">BT</span></div><div class="c-item-sub">${esc(d.kind || "Bluetooth Device")}</div></div>`),
     ].join("") || `<div class="muted-inline">No devices found yet. Click <strong>Scan LAN</strong>.</div>`;
 
-    document.querySelectorAll("button[data-pair-peer]").forEach((b) => b.addEventListener("click", () => startHandshakeWithPeer(b.dataset.pairPeer)));
+    document.querySelectorAll("button[data-pair-ref]").forEach((b) => b.addEventListener("click", () => startHandshakeWithPeer({ refId: b.dataset.pairRef, deviceId: b.dataset.pairPeer || "", deviceName: b.dataset.pairName || "Device" })));
     document.querySelectorAll("button[data-use-sess]").forEach((b) => b.addEventListener("click", async () => {
       await api("/api/session/select", { session_id: b.dataset.useSess });
       await loadState();
     }));
     document.querySelectorAll("button[data-unpair]").forEach((b) => b.addEventListener("click", () => api("/api/sessions/unpair", { session_id: b.dataset.unpair })));
-    document.querySelectorAll("button[data-probe-ip]").forEach((b) => b.addEventListener("click", async () => {
-      const ip = b.dataset.probeIp;
+    document.querySelectorAll("button[data-probe-ref]").forEach((b) => b.addEventListener("click", async () => {
+      const refId = b.dataset.probeRef;
+      const dName = b.dataset.probeName || "this device";
       try {
-        const r = await api("/api/peer/connect", { host: ip });
-        toast("success", `Found CopyFi on ${r.peer.device_name} (${ip})`);
+        const r = await api("/api/peer/connect", { ref_id: refId });
+        toast("success", `Found CopyFi on ${r.peer.device_name}`);
         await loadState();
-      } catch (e) {
-        toast("info", `CopyFi app not running on ${ip}. For phones/tablets, scan the Web Drop QR code instead.`);
+      } catch {
+        toast("info", `CopyFi app not running on ${dName}. For phones/tablets, scan the Web Drop QR code instead.`);
       }
     }));
-    document.querySelectorAll("button[data-copy-ip]").forEach((b) => b.addEventListener("click", () => copyText(b.dataset.copyIp)));
-    document.querySelectorAll("button[data-send-web-ip]").forEach((b) => b.addEventListener("click", () => {
-      shareDirectlyToWebClient(b.dataset.sendWebIp, b.dataset.sendWebCid || "", b.dataset.sendWebName || b.dataset.sendWebIp);
+    document.querySelectorAll("button[data-send-web-ref]").forEach((b) => b.addEventListener("click", () => {
+      shareDirectlyToWebClient(b.dataset.sendWebRef || "*", b.dataset.sendWebName || "Phone");
     }));
-    document.querySelectorAll("button[data-rename-web-cid]").forEach((b) => b.addEventListener("click", async () => {
+    document.querySelectorAll("button[data-rename-web-ref]").forEach((b) => b.addEventListener("click", async () => {
       const next = prompt("Friendly name for this phone:", b.dataset.renameWebCur || "");
       if (next === null) return;
       try {
-        await api("/api/webclient/rename", { client_id: b.dataset.renameWebCid, custom_name: next.trim() });
+        await api("/api/webclient/rename", { ref_id: b.dataset.renameWebRef, custom_name: next.trim() });
         await loadState();
       } catch (e) { toast("error", e.message); }
     }));
     document.querySelectorAll("#lanPeersTbody button[data-cmd-inline], #allLanTbody button[data-cmd-inline], #leftDevicesList button[data-cmd-inline]").forEach((b) => b.addEventListener("click", () => runCommand(b.dataset.cmdInline)));
-    document.querySelectorAll("button[data-bt-send]").forEach((b) => b.addEventListener("click", async () => {
+    document.querySelectorAll("button[data-bt-ref]").forEach((b) => b.addEventListener("click", async () => {
       const paths = getAllSelectedPaths();
       if (!paths.length) {
         const res = await api("/api/pick/files", {});
         if (!res.paths || !res.paths.length) return;
-        await api("/api/transfer/send/bluetooth", { address: b.dataset.btSend, name: b.dataset.btName, paths: res.paths, channel: 4 });
+        await api("/api/transfer/send/bluetooth", { ref_id: b.dataset.btRef, name: b.dataset.btName, paths: res.paths, channel: 4 });
       } else {
-        await api("/api/transfer/send/bluetooth", { address: b.dataset.btSend, name: b.dataset.btName, paths, channel: 4 });
+        await api("/api/transfer/send/bluetooth", { ref_id: b.dataset.btRef, name: b.dataset.btName, paths, channel: 4 });
       }
       setRightTab("tasks");
     }));
 
-    // Update remote peer select dropdowns
+    // Update remote peer select dropdowns using opaque ref_id values (zero IP)
     const sel = $("remotePeerSelect");
     const sdSel = $("sdPeerSelect");
     const cur = sel.value;
     const sdCur = sdSel ? sdSel.value : "";
-    const optsHtml = `<option value="">Choose paired / online device…</option>` + peers.map((p) => `<option value="${esc(p.host)}:${esc(p.share_port)}">${esc(p.device_name)} (${esc(p.host)})</option>`).join("");
+    const optsHtml = `<option value="">Choose paired / online device…</option>` + peers.map((p) => `<option value="${esc(p.ref_id)}">${esc(p.device_name)}</option>`).join("");
     sel.innerHTML = optsHtml;
     if (cur) sel.value = cur;
     if (sdSel) { sdSel.innerHTML = optsHtml; if (sdCur) sdSel.value = sdCur; }
@@ -783,8 +950,6 @@
         const pct = total > 0 ? Math.min(100, Math.round((used / total) * 1000) / 10) : 0;
         const isFull = pct >= 85;
         const fs = drv ? (drv.filesystem || "NTFS") : (s.kind === "file" ? "File" : "Folder");
-        const slug = String(s.name || s.id).replace(/[<>:"/\\|?*]/g, "_").trim() || s.id;
-        const davUrl = `${state.data.network.webdav_url}${encodeURIComponent(slug)}/`;
         return `<div class="disk-block">
           <div class="disk-header">
             ${s.kind === "drive" ? svgDisk : svgFolder}
@@ -807,7 +972,7 @@
           </div>
           <div class="disk-actions-row">
             <button class="disk-action-link" data-sd-open="${esc(s.path)}">Open in Windows Explorer…</button>
-            <button class="disk-action-link" data-sd-copy-url="${esc(davUrl)}">Copy WebDAV URL</button>
+            <button class="disk-action-link" data-sd-copy-id="${esc(s.id)}">Copy Share Link</button>
             ${s.kind !== "file" ? `<label class="chk-line" style="font-size:11.5px;">Access:
               <select class="win-input" style="padding:1px 4px;font-size:11px;" data-sd-acc="${esc(s.id)}">
                 <option value="read" ${acc === "read" ? "selected" : ""}>Read-Only</option>
@@ -828,7 +993,7 @@
           else if (s) {
             $("detTitle").textContent = `Shared ${s.kind} — ${s.name}`;
             $("detSub").textContent = s.path;
-            $("detTable").innerHTML = `<tr><td>Access:</td><td>${esc(s.access || "read")}</td></tr><tr><td>WebDAV URL:</td><td>${esc(state.data.network.webdav_url + s.name)}</td></tr>`;
+            $("detTable").innerHTML = `<tr><td>Access:</td><td>${esc(s.access || "read")}</td></tr><tr><td>Share Link:</td><td>Hidden for privacy</td></tr>`;
           }
         });
         el.addEventListener("dblclick", () => {
@@ -840,7 +1005,7 @@
         api("/api/shares/update", { id: sel.dataset.sdAcc, access: sel.value });
         toast("success", `Access set to ${sel.options[sel.selectedIndex].text}`);
       }));
-      myBox.querySelectorAll("button[data-sd-copy-url]").forEach((b) => b.addEventListener("click", () => copyText(b.dataset.sdCopyUrl)));
+      myBox.querySelectorAll("button[data-sd-copy-id]").forEach((b) => b.addEventListener("click", () => copyTarget("share_link", { share_id: b.dataset.sdCopyId })));
       myBox.querySelectorAll("button[data-sd-open]").forEach((b) => b.addEventListener("click", () => api("/api/open", { path: b.dataset.sdOpen })));
       myBox.querySelectorAll("button[data-sd-del]").forEach((b) => b.addEventListener("click", () => api("/api/shares/remove", { id: b.dataset.sdDel })));
     }
@@ -855,7 +1020,7 @@
     const svgFolder = `<svg class="disk-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
     const svgWin = `<svg viewBox="0 0 16 16" fill="#0078D7"><path d="M1 3l6-.9v5.4H1V3zm7-1L15 1v6.5H8V2zM1 8.5h6v5.4L1 13V8.5zm7 0h7V15l-7-1V8.5z"/></svg>`;
 
-    if (!r.host) {
+    if (!r.hasTarget()) {
       box.innerHTML = `<div class="simple-empty">Connect/pair with a device or select one above to access its shared disks in Windows Explorer.</div>`;
       return;
     }
@@ -872,7 +1037,6 @@
       const pct = hasUsage ? Math.min(100, Math.round((used / total) * 1000) / 10) : 0;
       const isFull = pct >= 85;
       const slug = s.slug || s.name;
-      const davUrl = `http://${r.host}:${r.port}/dav/${encodeURIComponent(slug)}/`;
       return `<div class="disk-block">
         <div class="disk-header">
           ${s.kind === "drive" ? svgDisk : svgFolder}
@@ -887,7 +1051,7 @@
               </div>
               <div class="part-bar">${hasUsage ? `<div class="part-fill ${isFull ? "full" : ""}" style="width:${pct}%"></div>` : ""}</div>
               <div class="part-bot">
-                <span>${hasUsage ? `${fmtSize(used)}<br>${fmtSize(total)} (${fmtSize(free)} free)` : `Remote ${esc(s.kind)} · ${esc(r.host)}:${esc(r.port)}`}</span>
+                <span>${hasUsage ? `${fmtSize(used)}<br>${fmtSize(total)} (${fmtSize(free)} free)` : `Remote ${esc(s.kind)}`}</span>
                 <span class="tag blue">${esc(accLbl)}</span>
               </div>
             </div>
@@ -897,26 +1061,26 @@
           <button class="disk-action-link" data-rsd-explorer="${esc(slug)}">Open in Windows Explorer…</button>
           <button class="disk-action-link" data-rsd-open="${esc(s.id)}" data-rsd-name="${esc(s.name)}">Browse / Write inside CopyFi…</button>
           <button class="disk-action-link" data-rsd-copy="${esc(s.id)}" data-rsd-name="${esc(s.name)}">Copy to Local Destination…</button>
-          <button class="disk-action-link" data-rsd-url="${esc(davUrl)}">Copy WebDAV URL</button>
+          <button class="disk-action-link" data-rsd-url-slug="${esc(slug)}">Copy Share Link</button>
         </div>
       </div>`;
     }).join("");
 
-    const openRemoteExplorer = (slug) => openRemoteInExplorerOnly(r.host, r.port, slug);
+    const openRemoteExplorer = (slug) => openRemoteInExplorerOnly({ sessionId: r.sessionId, refId: r.refId, slug });
 
     box.querySelectorAll(".part-box[data-rsd-card]").forEach((el) => {
       el.addEventListener("click", () => {
         const s = r.shares.find((x) => x.id === el.dataset.rsdCard);
         if (!s) return;
         $("detTitle").textContent = `Remote ${s.kind} — ${s.name}`;
-        $("detSub").textContent = `${r.peerName} (${r.host}:${r.port})`;
+        $("detSub").textContent = r.peerName;
         $("detTable").innerHTML = [
           ["Access:", s.access === "full" ? "Full Access" : s.access === "read_write" ? "Read + Write" : "Read-Only"],
           ["File System:", s.file_system || s.kind],
           ["Free Space:", s.has_usage ? fmtSize(s.free) : "—"],
           ["Used Space:", s.has_usage ? `${fmtSize(s.used)} (${s.used_pct}%)` : "—"],
           ["Total Size:", s.total ? fmtSize(s.total) : "—"],
-          ["WebDAV Path:", `\\\\${r.host}@${r.port}\\DavWWWRoot\\dav\\${s.slug || s.name}`],
+          ["Share Link:", "Hidden for privacy"],
         ].map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
       });
       el.addEventListener("dblclick", () => openRemoteExplorer(el.dataset.rsdSlug));
@@ -927,7 +1091,7 @@
       if ($("remoteBrowserBox")) $("remoteBrowserBox").scrollIntoView({ behavior: "smooth", block: "nearest" });
     }));
     box.querySelectorAll("button[data-rsd-copy]").forEach((b) => b.addEventListener("click", () => pullWithDestPicker(b.dataset.rsdCopy, b.dataset.rsdName, "")));
-    box.querySelectorAll("button[data-rsd-url]").forEach((b) => b.addEventListener("click", () => copyText(b.dataset.rsdUrl)));
+    box.querySelectorAll("button[data-rsd-url-slug]").forEach((b) => b.addEventListener("click", () => copyTarget("remote_link", { session_id: r.sessionId, ref_id: r.refId, share_id: b.dataset.rsdUrlSlug })));
   }
 
   // ------------------------------------------------------------------
@@ -1062,7 +1226,7 @@
     const compLbl = o.compression.charAt(0).toUpperCase() + o.compression.slice(1);
     const bits = [`Compression: ${compLbl}`];
     if (o.split_size_mb > 0) bits.push(`Split: ${o.split_size_mb} MB`);
-    if (o.password) bits.push("AES-256 Encrypted");
+    if (o.password) bits.push("Password Protected");
     if (o.auto_verify) bits.push("Auto-Verify");
     if (o.verify_fs) bits.push("Verify FS");
     if (o.rate_limit_enabled) bits.push(`Limit: ${o.rate_limit_mbps} Mb/s`);
@@ -1188,7 +1352,7 @@
       $("rstPasswordWrap").classList.toggle("hidden", !m.encrypted);
       const srcs = (m.sources || []).map((s) => esc(s.label)).join(", ");
       $("rstManifestBox").innerHTML = `
-        <div><strong>${esc(m.name || p)}</strong> ${m.encrypted ? `<span class="tag warn">AES-256 Encrypted</span>` : `<span class="tag ok">Unencrypted</span>`} <span class="tag blue">${m.part_count || 1} part(s)</span></div>
+        <div><strong>${esc(m.name || p)}</strong> ${m.encrypted ? `<span class="tag warn">Encrypted</span>` : `<span class="tag ok">Unencrypted</span>`} <span class="tag blue">${m.part_count || 1} part(s)</span></div>
         <div class="muted-inline">Sources: ${srcs || "—"} · ${m.total_files} file(s) · ${fmtSize(m.total_bytes)} uncompressed · Archive: ${fmtSize(m.archive_size)}</div>
         ${m.comments ? `<div class="muted-inline">Comment: ${esc(m.comments)}</div>` : ""}
       `;
@@ -1714,7 +1878,7 @@
         </td>
         <td><button class="win-btn danger" data-sh-del="${esc(s.id)}">Remove</button></td>
       </tr>`;
-    }).join("") + `</tbody></table>` : `<div class="muted-inline">No WebDAV shares active yet. Shares remain private until you explicitly add them.</div>`;
+    }).join("") + `</tbody></table>` : `<div class="muted-inline">No shared folders active yet. Shares remain private until you explicitly add them.</div>`;
     $("activeSharesBox").querySelectorAll("select[data-sh-acc]").forEach((sel) => sel.addEventListener("change", () => {
       api("/api/shares/update", { id: sel.dataset.shAcc, access: sel.value });
       toast("success", `Access set to ${sel.options[sel.selectedIndex].text}`);
@@ -1746,7 +1910,7 @@
       const isWebPush = t.transport === "web" && t.direction === "outgoing";
       return `<div class="t-card active">
         <div class="t-top">
-          <span><strong>${t.direction === "incoming" ? "Receiving from" : "Sending to"} ${esc(t.peer_name || t.peer_host)}</strong> <span class="tag blue">${pct}%</span> ${t.encrypted ? `<span class="tag ok">AES-256-GCM</span>` : ""} ${isWebPush ? `<span class="tag ok">Web Drop</span>` : ""}</span>
+          <span><strong>${t.direction === "incoming" ? "Receiving from" : "Sending to"} ${esc(t.peer_name || "Device")}</strong> <span class="tag blue">${pct}%</span> ${t.encrypted ? `<span class="tag ok">Encrypted</span>` : ""} ${isWebPush ? `<span class="tag ok">Web Drop</span>` : ""}</span>
           <div class="inline-row">${isWebPush ? "" : `<button class="win-btn" data-pause="${esc(t.transfer_id)}">Pause</button>`}<button class="win-btn danger" data-cancel="${esc(t.transfer_id)}">Cancel</button></div>
         </div>
         <div class="t-sub">${esc(t.current_file || t.status)}</div>
@@ -1759,7 +1923,7 @@
       const pct = t.total_bytes > 0 ? Math.min(100, Math.round((t.bytes_done / t.total_bytes) * 100)) : 0;
       return `<div class="t-card paused">
         <div class="t-top">
-          <span><strong>${t.direction === "incoming" ? "Receive from" : "Send to"} ${esc(t.peer_name || t.peer_host)}</strong> <span class="tag warn">${esc(t.status)}</span> <span class="tag blue">${pct}% saved</span></span>
+          <span><strong>${t.direction === "incoming" ? "Receive from" : "Send to"} ${esc(t.peer_name || "Device")}</strong> <span class="tag warn">${esc(t.status)}</span> <span class="tag blue">${pct}% saved</span></span>
           <div class="inline-row">${t.kind !== "receive" ? `<button class="win-btn primary" data-resume="${esc(t.transfer_id)}">Resume</button>` : `<span class="muted-inline">Sender resumes</span>`}<button class="win-btn danger" data-cancel="${esc(t.transfer_id)}">Delete</button></div>
         </div>
         <div class="t-sub">${esc(t.error || "Saved checkpoint ready to resume")}</div>
@@ -1803,22 +1967,21 @@
     const net = state.data.network || {};
     const statusEl = $("pairScanStatus");
     if (statusEl) {
-      const sub = net.last_scan_subnet ? ` on ${net.last_scan_subnet}` : "";
       statusEl.textContent = net.scanning
-        ? `Scanning Wi-Fi / LAN${sub}… ${lanDevices.length} device(s) found so far`
-        : `${lanDevices.length} device(s) found on same Wi-Fi / LAN${sub}`;
+        ? `Scanning Wi-Fi / LAN… ${lanDevices.length} device(s) found so far`
+        : `${lanDevices.length} device(s) found on same Wi-Fi / LAN`;
     }
     $("pairDeviceList").innerHTML = lanDevices.length ? lanDevices.map((d) => {
       let badge = `<span class="tag">On Wi-Fi</span>`;
-      let act = `<button class="win-btn" data-pair-probe="${esc(d.ip)}">Check CopyFi</button> <button class="win-btn" data-pair-qr="1">Phone QR</button>`;
+      let act = `<button class="win-btn" data-pair-probe-ref="${esc(d.ref_id)}" data-pair-probe-name="${esc(d.name)}">Check CopyFi</button> <button class="win-btn" data-pair-qr="1">Phone QR</button>`;
       if (d.is_copyfi) {
         badge = d.paired ? `<span class="tag ok">Paired (${esc(d.sas_code)})</span>` : `<span class="tag blue">CopyFi Ready</span>`;
         act = d.paired
           ? `<button class="win-btn primary" data-pair-use="${esc(d.session_id)}">Select</button> <button class="win-btn danger" data-pair-disc-sess="${esc(d.session_id)}">Disconnect</button>`
-          : `<button class="win-btn primary" data-do-pair="${esc(d.device_id)}">Pair &amp; Connect</button>`;
+          : `<button class="win-btn primary" data-do-pair-ref="${esc(d.ref_id)}" data-do-pair-name="${esc(d.name)}">Pair &amp; Connect</button>`;
       } else if (d.is_webdrop) {
         badge = d.active_transfer ? `<span class="tag blue">Transferring…</span>` : `<span class="tag ok">Connected (Web Drop)</span>`;
-        act = `<button class="win-btn primary" data-pair-send-web="${esc(d.ip)}" data-pair-send-cid="${esc(d.client_id || "")}" data-pair-send-name="${esc(d.name || d.ip)}">Share</button> <button class="win-btn" data-pair-tasks="1">Tasks</button> <button class="win-btn danger" data-pair-disc-web="${esc(d.ip)}">Disconnect</button>`;
+        act = `<button class="win-btn primary" data-pair-send-web-ref="${esc(d.ref_id || "")}" data-pair-send-name="${esc(d.name || "Phone")}">Share</button> <button class="win-btn" data-pair-tasks="1">Tasks</button> <button class="win-btn danger" data-pair-disc-web-ref="${esc(d.ref_id)}">Disconnect</button>`;
       } else if (d.is_router) {
         badge = `<span class="tag warn">Router / Gateway</span>`;
         act = `<span class="muted-inline">Gateway</span>`;
@@ -1827,13 +1990,13 @@
         <div class="pair-row">
           <div style="min-width:0;flex:1;">
             <div><strong>${esc(d.name)}</strong> ${badge}</div>
-            <div class="pair-meta">${esc(d.ip)}${d.is_copyfi ? `:${esc(d.share_port)}` : ""}${d.mac ? ` · ${esc(d.mac)}` : ""}${d.device_hint ? ` · ${esc(d.device_hint)}` : ""}</div>
+            <div class="pair-meta">${esc(d.device_hint || "Wi-Fi / LAN Device")}</div>
           </div>
           <div class="inline-row">${act}</div>
         </div>`;
-    }).join("") : `<div class="muted-inline" style="padding:10px;text-align:center;">${net.scanning ? "Scanning Wi-Fi network for all devices…" : "No devices found yet. Enter IP above or click <strong>Scan Wi-Fi</strong>."}</div>`;
+    }).join("") : `<div class="muted-inline" style="padding:10px;text-align:center;">${net.scanning ? "Scanning Wi-Fi network for all devices…" : "No devices found yet. Enter hostname above or click <strong>Scan Wi-Fi</strong>."}</div>`;
 
-    $("pairDeviceList").querySelectorAll("button[data-do-pair]").forEach((b) => b.addEventListener("click", () => startHandshakeWithPeer(b.dataset.doPair)));
+    $("pairDeviceList").querySelectorAll("button[data-do-pair-ref]").forEach((b) => b.addEventListener("click", () => startHandshakeWithPeer({ refId: b.dataset.doPairRef, deviceName: b.dataset.doPairName || "Device" })));
     $("pairDeviceList").querySelectorAll("button[data-pair-use]").forEach((b) => b.addEventListener("click", async () => {
       await api("/api/session/select", { session_id: b.dataset.pairUse });
       closeModals();
@@ -1847,9 +2010,9 @@
         renderPairModalList();
       } catch (e) { toast("error", e.message); }
     }));
-    $("pairDeviceList").querySelectorAll("button[data-pair-disc-web]").forEach((b) => b.addEventListener("click", async () => {
+    $("pairDeviceList").querySelectorAll("button[data-pair-disc-web-ref]").forEach((b) => b.addEventListener("click", async () => {
       try {
-        await api("/api/webclient/disconnect", { ip: b.dataset.pairDiscWeb });
+        await api("/api/webclient/disconnect", { ref_id: b.dataset.pairDiscWebRef });
         await loadState();
         renderPairModalList();
       } catch (e) { toast("error", e.message); }
@@ -1858,23 +2021,24 @@
       closeModals();
       setRightTab("tasks");
     }));
-    $("pairDeviceList").querySelectorAll("button[data-pair-send-web]").forEach((b) => b.addEventListener("click", () => {
+    $("pairDeviceList").querySelectorAll("button[data-pair-send-web-ref]").forEach((b) => b.addEventListener("click", () => {
       closeModals();
-      shareDirectlyToWebClient(b.dataset.pairSendWeb, b.dataset.pairSendCid || "", b.dataset.pairSendName || b.dataset.pairSendWeb);
+      shareDirectlyToWebClient(b.dataset.pairSendWebRef || "*", b.dataset.pairSendName || "Phone");
     }));
     $("pairDeviceList").querySelectorAll("button[data-pair-qr]").forEach((b) => b.addEventListener("click", () => {
       closeModals();
       focusLocalQr();
     }));
-    $("pairDeviceList").querySelectorAll("button[data-pair-probe]").forEach((b) => b.addEventListener("click", async () => {
-      const ip = b.dataset.pairProbe;
+    $("pairDeviceList").querySelectorAll("button[data-pair-probe-ref]").forEach((b) => b.addEventListener("click", async () => {
+      const refId = b.dataset.pairProbeRef;
+      const dName = b.dataset.pairProbeName || "this device";
       try {
-        const r = await api("/api/peer/connect", { host: ip });
+        const r = await api("/api/peer/connect", { ref_id: refId });
         toast("success", `Found CopyFi on ${r.peer.device_name}`);
         await loadState();
-        startHandshakeWithPeer(r.peer.device_id);
+        startHandshakeWithPeer({ refId: r.peer.ref_id, deviceId: r.peer.device_id, deviceName: r.peer.device_name });
       } catch {
-        toast("info", `CopyFi isn't running on ${ip}. For Android/iOS phones, tap Phone QR to connect via browser.`);
+        toast("info", `CopyFi isn't running on ${dName}. For Android/iOS phones, tap Phone QR to connect via browser.`);
       }
     }));
   }
@@ -1888,29 +2052,30 @@
     }
   }
 
-  async function startHandshakeWithPeer(peerId) {
-    const peer = (state.data.peers || []).find((p) => p.device_id === peerId);
-    if (!peer) return;
-    $("hsOutDesc").textContent = `Sending secure pairing request to ${peer.device_name} (${peer.host})…`;
+  async function startHandshakeWithPeer({ refId = "", deviceId = "", deviceName = "Device" }) {
+    const payload = { requested_roles: ["receive", "browse", "send"] };
+    if (refId) payload.ref_id = refId;
+    else if (deviceId) payload.peer_id = deviceId;
+    else return;
+    $("hsOutDesc").textContent = `Sending secure pairing request to ${deviceName}…`;
     $("hsOutCode").textContent = "···-···";
     openModal("modalHsOut");
-    try { await api("/api/handshake/start", { peer_id: peerId, requested_roles: ["receive", "browse", "send"] }); }
+    try { await api("/api/handshake/start", payload); }
     catch (e) { closeModals(); toast("error", e.message); }
   }
 
-  async function shareDirectlyToWebClient(targetIp, targetClientId = "", targetName = "", explicitPaths = null) {
+  async function shareDirectlyToWebClient(targetRefId, targetName = "", explicitPaths = null) {
     let paths = Array.isArray(explicitPaths) ? explicitPaths : getAllSelectedPaths();
     if (!paths.length) {
       const picked = await api("/api/pick/files", {});
       paths = picked.paths || [];
       if (!paths.length) return;
     }
-    const label = targetName || (targetIp === "*" ? "All Connected Phones" : targetIp);
+    const label = targetName || (!targetRefId || targetRefId === "*" ? "All Connected Phones" : "Phone");
     toast("info", `Scanning & sharing ${paths.length} item(s) to ${label}…`);
     try {
       const r = await api("/api/webclient/send", {
-        target_ip: targetIp || "*",
-        client_id: targetClientId || "",
+        ref_id: targetRefId || "*",
         target_name: label,
         paths,
         message: "",
@@ -1939,9 +2104,8 @@
         }
         const single = webClients.length === 1;
         await shareDirectlyToWebClient(
-          single ? webClients[0].ip : "*",
-          single ? (webClients[0].client_id || "") : "",
-          single ? (webClients[0].name || webClients[0].device_hint || webClients[0].ip) : "All Connected Phones",
+          single ? (webClients[0].ref_id || "*") : "*",
+          single ? (webClients[0].name || webClients[0].device_hint || "Phone") : "All Connected Phones",
           paths,
         );
         return;
@@ -1956,7 +2120,7 @@
       return;
     }
     try {
-      await api("/api/transfer/send", { host: sess.peer_host, port: sess.peer_port, peer_name: sess.peer_name, paths });
+      await api("/api/transfer/send", { session_id: sess.session_id, peer_name: sess.peer_name, paths });
       toast("info", `Offer sent to ${sess.peer_name} — waiting for receiver to choose destination path.`);
       setRightTab("tasks");
     } catch (e) { toast("error", e.message); }
@@ -1969,18 +2133,22 @@
       openPairModal();
       return;
     }
-    $("recvPeerLabel").textContent = `${sess.peer_name} (${sess.peer_host})`;
+    $("recvPeerLabel").textContent = sess.peer_name;
     openModal("modalReceiveChoice");
   }
 
-  // Remote Share Browser
-  async function loadRemoteShares(host, port, peerName, silent = false) {
+  // Remote Share Browser (opaque session_id / ref_id — zero raw IP/port)
+  async function loadRemoteShares({ sessionId = "", refId = "", peerName = "Device" }, silent = false) {
+    if (!sessionId && !refId) return;
     if (!silent && !state.remote.shares.length) {
-      $("remoteBrowserBox").innerHTML = `<div class="muted-inline">Loading shares from ${esc(host)}:${port}…</div>`;
+      $("remoteBrowserBox").innerHTML = `<div class="muted-inline">Loading shares from ${esc(peerName)}…</div>`;
     }
+    const payload = {};
+    if (sessionId) payload.session_id = sessionId;
+    if (refId) payload.ref_id = refId;
     try {
-      const res = await api("/api/remote/shares", { host, port });
-      Object.assign(state.remote, { host, port, peerName: peerName || host, shares: res.shares || [] });
+      const res = await api("/api/remote/shares", payload);
+      Object.assign(state.remote, { sessionId, refId, peerName: peerName || "Device", shares: res.shares || [] });
       // If currently open share was stopped remotely, reset cleanly!
       if (state.remote.shareId && !state.remote.shares.some((s) => s.id === state.remote.shareId)) {
         state.remote.shareId = "";
@@ -1998,7 +2166,7 @@
   }
   async function openRemoteFolder(shareId, shareName, path = "") {
     try {
-      const res = await api("/api/remote/browse", { host: state.remote.host, port: state.remote.port, share_id: shareId, path });
+      const res = await api("/api/remote/browse", { ...state.remote.endpointPayload(), share_id: shareId, path });
       Object.assign(state.remote, { shareId, shareName, path: res.path || "", entries: res.entries || [], access: res.access || "read", allowUpload: Boolean(res.allow_upload), allowDelete: Boolean(res.allow_delete) });
       renderRemoteBrowser();
     } catch (e) { toast("error", e.message); }
@@ -2036,25 +2204,25 @@
     if ($("btnRMkdir")) $("btnRMkdir").addEventListener("click", async () => {
       const name = prompt("New folder name:");
       if (!name) return;
-      try { await api("/api/remote/mkdir", { host: r.host, port: r.port, share_id: r.shareId, path: r.path, name }); openRemoteFolder(r.shareId, r.shareName, r.path); }
+      try { await api("/api/remote/mkdir", { ...r.endpointPayload(), share_id: r.shareId, path: r.path, name }); openRemoteFolder(r.shareId, r.shareName, r.path); }
       catch (e) { toast("error", e.message); }
     });
     if ($("btnRUpload")) $("btnRUpload").addEventListener("click", async () => {
-      try { await api("/api/remote/upload", { host: r.host, port: r.port, share_id: r.shareId, path: r.path }); openRemoteFolder(r.shareId, r.shareName, r.path); }
+      try { await api("/api/remote/upload", { ...r.endpointPayload(), share_id: r.shareId, path: r.path }); openRemoteFolder(r.shareId, r.shareName, r.path); }
       catch (e) { toast("error", e.message); }
     });
     box.querySelectorAll("button[data-re-path]").forEach((b) => b.addEventListener("click", () => b.dataset.reDir === "1" ? openRemoteFolder(r.shareId, r.shareName, b.dataset.rePath) : pullWithDestPicker(r.shareId, b.dataset.reName, b.dataset.rePath)));
     box.querySelectorAll("button[data-re-copy]").forEach((b) => b.addEventListener("click", () => pullWithDestPicker(r.shareId, b.dataset.reName, b.dataset.reCopy)));
     box.querySelectorAll("button[data-re-del]").forEach((b) => b.addEventListener("click", async () => {
       if (!confirm(`Delete "${b.dataset.reName}" on ${r.peerName}?`)) return;
-      try { await api("/api/remote/delete", { host: r.host, port: r.port, share_id: r.shareId, path: b.dataset.reDel }); openRemoteFolder(r.shareId, r.shareName, r.path); }
+      try { await api("/api/remote/delete", { ...r.endpointPayload(), share_id: r.shareId, path: b.dataset.reDel }); openRemoteFolder(r.shareId, r.shareName, r.path); }
       catch (e) { toast("error", e.message); }
     }));
   }
   async function pullWithDestPicker(shareId, shareName, path) {
     const picked = await api("/api/pick/folder", { title: `Step 3: Choose Destination Folder for "${shareName}"` });
     if (!picked.path) return;
-    await api("/api/remote/copy", { host: state.remote.host, port: state.remote.port, peer_name: state.remote.peerName, share_id: shareId, share_name: shareName, path, dest_dir: picked.path });
+    await api("/api/remote/copy", { ...state.remote.endpointPayload(), peer_name: state.remote.peerName, share_id: shareId, share_name: shareName, path, dest_dir: picked.path });
     setRightTab("tasks");
   }
 
@@ -2063,9 +2231,9 @@
     if (!state.pendingHandshakes.length) { state.currentHs = null; return; }
     const hs = state.pendingHandshakes[0];
     state.currentHs = hs;
-    $("hsInDesc").innerHTML = `<strong>${esc(hs.initiator_name)}</strong> (${esc(hs.initiator_host)}) wants to acquire a secure pairing &amp; connection.`;
+    $("hsInDesc").innerHTML = `<strong>${esc(hs.initiator_name)}</strong> wants to acquire a secure pairing &amp; connection.`;
     $("hsInCode").textContent = hs.sas_code;
-    $("hsInEnc").textContent = hs.encrypted ? "AES-256-GCM Encrypted Session" : "HMAC-SHA256 Authenticated Session";
+    $("hsInEnc").textContent = hs.encrypted ? "End-to-End Encrypted Session" : "Verified Protected Session";
     openModal("modalHsIn");
   }
 
@@ -2152,7 +2320,7 @@
     const o = state.pendingOffers[0];
     state.currentOffer = o;
     const defaultDir = getSelectedReceiveDir() || (state.data && state.data.config.receive_dir) || "";
-    $("offerDesc").textContent = `${o.sender_name} (${o.sender_host}) wants to send ${o.file_count} item(s) — ${fmtSize(o.total_bytes)}`;
+    $("offerDesc").textContent = `${o.sender_name} wants to send ${o.file_count} item(s) — ${fmtSize(o.total_bytes)}`;
     $("offerMsg").classList.toggle("hidden", !o.message);
     $("offerMsg").textContent = o.message || "";
     $("offerDestDir").value = defaultDir;
@@ -2194,7 +2362,7 @@
     const c = state.data.config;
     $("setDeviceName").value = c.device_name || "";
     $("setReceiveDir").value = c.receive_dir || "";
-    $("setSharePort").value = c.share_port || 38526;
+    $("setSharePort").value = "";
     $("setConflictPolicy").value = c.conflict_policy || "resume";
     $("setParallel").value = c.parallel_transfers || 4;
     $("setRunInBg").checked = c.run_in_background !== false;
@@ -2205,16 +2373,17 @@
     $("setVerifyChecksum").checked = Boolean(c.verify_checksum);
     $("setBtEnabled").checked = Boolean(c.bluetooth_enabled);
     $("setRequirePin").checked = Boolean(c.require_pin);
-    $("setPinCode").value = c.pin_code || "";
+    pinController.reset();
     $("setQrDynamic").checked = Boolean(c.qr_dynamic_enabled);
     $("setQrEmbedPin").checked = Boolean(c.qr_embed_pin);
     $("setQrRotateSec").value = Number(c.qr_rotate_seconds || 30);
     if ($("setWebApproval")) $("setWebApproval").checked = Boolean(c.require_web_approval);
     if ($("setMdnsEnabled")) $("setMdnsEnabled").checked = c.mdns_enabled !== false;
     if ($("setHttpsEnabled")) $("setHttpsEnabled").checked = Boolean(c.https_enabled);
-    if ($("mdnsUrlText")) $("mdnsUrlText").textContent = (state.data.network && state.data.network.mdns_url) || "—";
-    $("setBindInterface").innerHTML = `<option value="auto">Auto (Best Wi-Fi/LAN)</option>` + (state.data.network.interfaces || []).map((i) => `<option value="${esc(i.ip)}">${esc(i.name)} — ${esc(i.ip)}</option>`).join("");
-    $("setBindInterface").value = c.bind_interface || "auto";
+    if ($("mdnsUrlText")) $("mdnsUrlText").textContent = "Hidden for privacy";
+    if ($("qrUrlText")) $("qrUrlText").textContent = "Hidden for privacy";
+    $("setBindInterface").innerHTML = (state.data.network.interfaces || []).map((i) => `<option value="${esc(i.ref)}">${esc(i.name)}</option>`).join("");
+    $("setBindInterface").value = c.bind_interface_ref || "auto";
 
     const bd = c.backup_defaults || {};
     $("setBkComp").value = bd.compression || "medium";
@@ -2246,7 +2415,7 @@
     $("setEmSec").value = em.security || "starttls";
     $("setEmUser").value = em.username || "";
     $("setEmPass").value = "";
-    $("setEmPwHint").textContent = em.has_password ? "(Saved via DPAPI)" : "";
+    $("setEmPwHint").textContent = em.has_password ? "(Saved securely)" : "";
     $("setEmFrom").value = em.from_addr || "";
     $("setEmTo").value = em.to_addr || "";
     $("setEmOnOk").checked = em.send_on_success !== false;
@@ -2266,9 +2435,9 @@
         ? usbs.map((d) => `<option value="${d.disk_number}">Disk ${d.display_number} — ${esc(d.name)} (${fmtSize(d.size)})</option>`).join("")
         : `<option value="-1">No USB flash drive detected (plug in a USB drive &amp; reopen)</option>`;
       $("rescueCapsBox").innerHTML = [
-        `<div class="${caps.oscdimg_available ? "sp-ok" : "muted-inline"}">${caps.oscdimg_available ? "✓" : "ℹ"} Windows ADK (<code>oscdimg.exe</code>): ${caps.oscdimg_available ? esc(caps.oscdimg_path) : "Not installed — USB mode works directly without ADK."}</div>`,
+        `<div class="${caps.oscdimg_available ? "sp-ok" : "muted-inline"}">${caps.oscdimg_available ? "✓" : "ℹ"} ISO Builder Tool: ${caps.oscdimg_available ? "Available" : "Not installed — USB recovery works directly."}</div>`,
         `<div class="${usbs.length ? "sp-ok" : "muted-inline"}">${usbs.length ? "✓" : "ℹ"} USB Recovery Targets: ${usbs.length} detected</div>`,
-        `<div class="muted-inline">Windows RE image (<code>winre.wim</code>) is checked under Administrator privileges during build.</div>`,
+        `<div class="muted-inline">Windows Recovery Environment is checked under Administrator privileges during build.</div>`,
       ].join("");
     } catch (e) {
       $("rescueCapsBox").innerHTML = `<div class="sp-err">${esc(e.message)}</div>`;
@@ -2287,13 +2456,13 @@
     $("ffuDestDir").value = $("ffuDestDir").value || (state.data && state.data.config.receive_dir) || "";
     try {
       const caps = await api("/api/system/capabilities", {});
-      $("sysCapsSummary").innerHTML = `<strong>${caps.is_admin ? "Running as Administrator" : "Standard User (UAC will prompt on FFU/USB tasks)"}</strong> · DISM: ${caps.dism_available ? "Available" : "Unavailable"} · ADK oscdimg: ${caps.oscdimg_available ? "Available" : "Not installed"}`;
+      $("sysCapsSummary").innerHTML = `<strong>${caps.is_admin ? "Running as Administrator" : "Standard User (Admin prompt shown when needed)"}</strong> · Disk Imaging: ${caps.dism_available ? "Available" : "Unavailable"} · ISO Builder: ${caps.oscdimg_available ? "Available" : "Not installed"}`;
       const opt = caps.optical_drives || [];
       $("opticalStatus").textContent = opt.length ? `Detected burner: ${opt.map((x) => `${x.Name} (${x.Drive})`).join(", ")}` : "No CD/DVD/Blu-ray burner detected on this PC.";
       $("btnBurnStart").disabled = !opt.length;
       const sqls = caps.sql_services || [];
       const exchs = caps.exchange_services || [];
-      $("serverStatus").textContent = `SQL Server: ${sqls.length ? sqls.map((x) => x.Name).join(", ") : "Not installed"} · sqlcmd: ${caps.sqlcmd_path ? "Found" : "Not installed"} · Exchange: ${exchs.length ? exchs.map((x) => x.Name).join(", ") : "Not installed"}`;
+      $("serverStatus").textContent = `Database Service: ${sqls.length ? "Detected" : "Not installed"} · Backup Tool: ${caps.sqlcmd_path ? "Found" : "Not installed"} · Mail Service: ${exchs.length ? "Detected" : "Not installed"}`;
       $("btnSqlBackup").disabled = !caps.sqlcmd_path;
     } catch (e) {
       $("sysCapsSummary").innerHTML = `<div class="sp-err">${esc(e.message)}</div>`;
@@ -2304,7 +2473,6 @@
   let qrCountdown = 0;
   let qrTtl = 30;
   let qrDynamic = false;
-  let qrLatestUrl = "";
 
   function updateQrTimerUi() {
     const txt = $("qrTimerText");
@@ -2325,8 +2493,7 @@
       if (!res.ok) throw new Error("QR HTTP " + res.status);
       const data = await res.json();
       if ($("qrFrame")) $("qrFrame").innerHTML = data.svg || "QR unavailable";
-      qrLatestUrl = data.url || "";
-      if ($("qrUrlText")) $("qrUrlText").textContent = qrLatestUrl || (state.data && state.data.network.web_url) || "—";
+      if ($("qrUrlText")) $("qrUrlText").textContent = "Hidden for privacy";
       qrDynamic = Boolean(data.dynamic);
       qrTtl = Number(data.ttl || 30);
       qrCountdown = Number(data.expires_in || qrTtl);
@@ -2369,7 +2536,7 @@
     else if (cmd === "copy-local") { await runLocalCopy(getAllSelectedPaths()); }
     else if (cmd === "open-selected") { if (state.selectedPart && state.selectedPart.path) api("/api/open", { path: state.selectedPart.path }); else toast("info", "Select a mounted drive/partition first."); }
     else if (cmd === "open-recv") { const dir = getSelectedReceiveDir(); if (dir) api("/api/open", { path: dir }); else toast("info", "No destination folder selected yet."); }
-    else if (cmd === "open-data") api("/api/open", { path: state.data.system.data_dir });
+    else if (cmd === "open-data") api("/api/open/data", {});
     else if (cmd === "tab-disks") setRightTab("disks");
     else if (cmd === "tab-shared") setRightTab("shared");
     else if (cmd === "tab-images") setRightTab("images");
@@ -2406,103 +2573,181 @@
     }
     else if (cmd === "defaults") openSettingsModal();
     else if (cmd === "about") openModal("modalAbout");
-    else if (cmd === "share-all-drives") { const r = await api("/api/shares/all_drives", { access: "read" }); toast("success", `Shared ${r.count} drive(s) via WebDAV (Read-Only)`); }
+    else if (cmd === "share-all-drives") { const r = await api("/api/shares/all_drives", { access: "read" }); toast("success", `Shared ${r.count} drive(s) (Read-Only)`); }
     else if (cmd === "resume-all") { const r = await api("/api/transfer/resume_all", {}); toast("info", `Resumed ${r.started} transfer(s)`); setRightTab("tasks"); }
     else if (cmd === "exit-app") { await api("/api/app/exit", {}); }
   }
 
-  // SSE Realtime
-  function connectEvents() {
-    const es = new EventSource("/api/events");
-    es.addEventListener("hello", (e) => {
-      try {
-        const d = JSON.parse(e.data || "{}");
-        if (window.__COPYFI_UI_VER__ && d.ui_version && d.ui_version !== window.__COPYFI_UI_VER__) {
-          location.reload();
+  // Real-time event client with instant reconnect, visibility/network resync, and activity indicators
+  class RealtimeEventClient {
+    constructor(secCtx, handlers) {
+      this._sec = secCtx;
+      this._handlers = handlers;
+      this._es = null;
+      this._retryDelay = 500;
+      this._retryTimer = null;
+      this._everConnected = false;
+    }
+
+    start() {
+      this._connect();
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          this._handlers.onResync();
+          if (!this._es || this._es.readyState !== EventSource.OPEN) this._scheduleReconnect(0);
         }
-      } catch (_) {}
-    });
-    es.addEventListener("peers", (e) => { if (!state.data) return; state.data.peers = JSON.parse(e.data).peers || []; renderDevices(); renderHeader(); });
-    es.addEventListener("web_approval_request", (e) => {
-      if (!state.data) return;
-      const req = JSON.parse(e.data);
-      const list = state.data.pending_web_approvals || [];
-      if (!list.find((x) => x.client_id === req.client_id)) list.push(req);
-      state.data.pending_web_approvals = list;
-      renderWebApprovalBar();
-      toast("info", `${req.name || req.ip} is waiting for approval to connect.`);
-    });
-    es.addEventListener("web_approvals", (e) => {
-      if (!state.data) return;
-      const d = JSON.parse(e.data);
-      state.data.pending_web_approvals = d.pending_web_approvals || [];
-      state.data.known_web_clients = d.known_web_clients || [];
-      renderWebApprovalBar();
-    });
-    es.addEventListener("lan_devices", (e) => {
-      if (!state.data) return;
-      const d = JSON.parse(e.data);
-      state.data.lan_devices = d.lan_devices || [];
-      state.data.web_clients = d.web_clients || [];
-      if (state.data.network) {
-        if ("scanning" in d) state.data.network.scanning = Boolean(d.scanning);
-        if ("last_scan_subnet" in d) state.data.network.last_scan_subnet = d.last_scan_subnet || "";
-        if ("last_scan_ts" in d) state.data.network.last_scan_ts = d.last_scan_ts || 0;
+      });
+      window.addEventListener("online", () => {
+        this._handlers.onStatus("Network restored — syncing…");
+        this._handlers.onResync();
+        this._scheduleReconnect(0);
+      });
+      window.addEventListener("offline", () => {
+        this._handlers.onStatus("Local network offline");
+      });
+    }
+
+    _scheduleReconnect(delayOverride = null) {
+      if (this._retryTimer) clearTimeout(this._retryTimer);
+      const wait = delayOverride !== null ? delayOverride : this._retryDelay;
+      this._retryDelay = Math.min(4000, this._retryDelay * 2);
+      this._retryTimer = setTimeout(() => {
+        this._retryTimer = null;
+        this._connect();
+      }, wait);
+    }
+
+    _connect() {
+      if (this._es) {
+        try { this._es.close(); } catch (_) {}
+        this._es = null;
       }
-      renderHeader();
-      renderDevices();
-    });
-    es.addEventListener("sessions", (e) => { if (!state.data) return; const d = JSON.parse(e.data); state.data.paired_sessions = d.paired_sessions || []; if ("active_session_id" in d) state.data.active_session_id = d.active_session_id; renderHeader(); renderDevices(); });
-    es.addEventListener("active_session", (e) => { if (!state.data) return; state.data.active_session_id = JSON.parse(e.data).active_session_id; renderHeader(); renderDevices(); });
-    es.addEventListener("bluetooth", (e) => { if (!state.data) return; state.data.bluetooth = JSON.parse(e.data); renderHeader(); renderDevices(); });
-    es.addEventListener("shares", (e) => { if (!state.data) return; state.data.shares = JSON.parse(e.data).shares || []; renderDisks(); renderSharedDisksTab(); renderExplorerTab(); });
-    es.addEventListener("handshake_request", (e) => { const hs = JSON.parse(e.data); if (!state.pendingHandshakes.find((x) => x.session_id === hs.session_id)) state.pendingHandshakes.push(hs); checkModalQueue(); });
-    es.addEventListener("peer_shares_changed", (e) => {
-      const p = JSON.parse(e.data);
-      if (state.remote.host && (state.remote.host === p.host || Number(state.remote.port) === Number(p.share_port))) {
-        loadRemoteShares(state.remote.host, state.remote.port, state.remote.peerName, true);
-      }
-    });
-    es.addEventListener("handshake_closed", (e) => {
-      const d = JSON.parse(e.data);
-      state.pendingHandshakes = state.pendingHandshakes.filter((x) => x.session_id !== d.session_id);
-      if (state.currentHs && state.currentHs.session_id === d.session_id) { closeModals(); state.currentHs = null; checkModalQueue(); }
-      if (d.accepted) autoLoadActivePeerShares(true);
-    });
-    es.addEventListener("handshake_outbound_sas", (e) => { const d = JSON.parse(e.data); $("hsOutDesc").textContent = `Ask ${d.peer_name} to confirm this code & click Accept:`; $("hsOutCode").textContent = d.sas_code; openModal("modalHsOut"); });
-    es.addEventListener("handshake_outbound_done", (e) => {
-      const d = JSON.parse(e.data);
-      closeModals();
-      if (d.ok && d.roles && d.roles.includes("browse")) {
-        loadState().then(() => {
-          const s = getActiveSession();
-          if (s) {
-            loadRemoteShares(s.peer_host, s.peer_port, s.peer_name, true);
-            openRemoteInExplorerOnly(s.peer_host, s.peer_port, "");
+      const es = new EventSource("/api/events");
+      this._es = es;
+      es.addEventListener("hello", (e) => {
+        const wasReconnect = this._everConnected;
+        this._everConnected = true;
+        this._retryDelay = 500;
+        try {
+          const d = JSON.parse(e.data || "{}");
+          if (this._sec.uiVersion && d.ui_version && d.ui_version !== this._sec.uiVersion) {
+            location.reload();
+            return;
           }
-        });
+        } catch (_) {}
+        this._handlers.onStatus("Live — synced");
+        if (wasReconnect) this._handlers.onResync();
+      });
+      for (const [evName, fn] of Object.entries(this._handlers.events || {})) {
+        es.addEventListener(evName, fn);
       }
-    });
-    es.addEventListener("transfer_offer", (e) => { const o = JSON.parse(e.data); if (!state.pendingOffers.find((x) => x.transfer_id === o.transfer_id)) state.pendingOffers.push(o); checkModalQueue(); });
-    es.addEventListener("offer_closed", (e) => { const { transfer_id } = JSON.parse(e.data); state.pendingOffers = state.pendingOffers.filter((x) => x.transfer_id !== transfer_id); if (state.currentOffer && state.currentOffer.transfer_id === transfer_id) { closeModals(); state.currentOffer = null; checkModalQueue(); } });
-    es.addEventListener("transfer_update", (e) => { const t = JSON.parse(e.data); if (t.direction === "incoming" && t.dest_dir) state.lastReceiveDest = t.dest_dir; state.resumableTransfers.delete(t.transfer_id); state.activeTransfers.set(t.transfer_id, t); renderTasks(); renderHeader(); });
-    es.addEventListener("transfer_paused", (e) => { const t = JSON.parse(e.data); if (t.direction === "incoming" && t.dest_dir) state.lastReceiveDest = t.dest_dir; state.activeTransfers.delete(t.transfer_id); state.resumableTransfers.set(t.transfer_id, t); renderTasks(); renderHeader(); });
-    es.addEventListener("transfer_done", (e) => { const t = JSON.parse(e.data); if (t.direction === "incoming" && t.dest_dir) state.lastReceiveDest = t.dest_dir; state.activeTransfers.delete(t.transfer_id); state.resumableTransfers.delete(t.transfer_id); if (state.data) state.data.transfers.history.unshift(t); renderTasks(); renderHeader(); });
-    es.addEventListener("clipboard", (e) => { if (!state.data) return; state.data.clipboard.unshift(JSON.parse(e.data)); renderExplorerTab(); });
-    es.addEventListener("log", (e) => { state.logs.unshift(JSON.parse(e.data)); state.logs = state.logs.slice(0, 300); renderLogs(); });
-    es.addEventListener("logs_cleared", () => { state.logs = []; renderLogs(); });
-    es.addEventListener("history_cleared", () => { if (state.data) state.data.transfers.history = []; renderTasks(); });
-    es.addEventListener("toast", (e) => { const t = JSON.parse(e.data); toast(t.level, t.message); });
-    es.addEventListener("images_updated", (e) => {
-      if (!state.data) return;
-      const d = JSON.parse(e.data);
-      state.data.images = d.images || [];
-      state.data.definitions = d.definitions || [];
-      state.data.schedules = d.schedules || [];
-      renderImagesTab();
-      renderSchedulesTab();
-    });
-    es.addEventListener("state_hint", () => loadState());
+      es.onerror = () => {
+        if (this._es !== es) return;
+        try { es.close(); } catch (_) {}
+        this._es = null;
+        this._handlers.onStatus("Reconnecting live updates…");
+        this._scheduleReconnect();
+      };
+    }
+  }
+
+  function _updateLiveStatusSummary() {
+    const active = state.activeTransfers.size;
+    const paused = state.resumableTransfers.size;
+    const sb = $("sbStatus");
+    if (!sb) return;
+    if (active > 0) sb.textContent = `Live: ${active} active transfer(s)`;
+    else if (paused > 0) sb.textContent = `${paused} paused / interrupted transfer(s)`;
+    else sb.textContent = "Live — ready";
+  }
+
+  const realtimeClient = new RealtimeEventClient(securityCtx, {
+    onResync: () => loadState().catch(() => {}),
+    onStatus: (msg) => { if ($("sbStatus")) $("sbStatus").textContent = msg; },
+    events: {
+      peers: (e) => { if (!state.data) return; state.data.peers = JSON.parse(e.data).peers || []; renderDevices(); renderHeader(); },
+      web_approval_request: (e) => {
+        if (!state.data) return;
+        const req = JSON.parse(e.data);
+        const list = state.data.pending_web_approvals || [];
+        if (!list.find((x) => x.ref_id === req.ref_id)) list.push(req);
+        state.data.pending_web_approvals = list;
+        renderWebApprovalBar();
+        toast("info", `${req.name || "A device"} is waiting for approval to connect.`);
+      },
+      web_approvals: (e) => {
+        if (!state.data) return;
+        const d = JSON.parse(e.data);
+        state.data.pending_web_approvals = d.pending_web_approvals || [];
+        renderWebApprovalBar();
+      },
+      lan_devices: (e) => {
+        if (!state.data) return;
+        const d = JSON.parse(e.data);
+        state.data.lan_devices = d.lan_devices || [];
+        state.data.web_clients = d.web_clients || [];
+        if (state.data.network) {
+          if ("scanning" in d) state.data.network.scanning = Boolean(d.scanning);
+          if ("last_scan_ts" in d) state.data.network.last_scan_ts = d.last_scan_ts || 0;
+        }
+        renderHeader();
+        renderDevices();
+      },
+      sessions: (e) => { if (!state.data) return; const d = JSON.parse(e.data); state.data.paired_sessions = d.paired_sessions || []; if ("active_session_id" in d) state.data.active_session_id = d.active_session_id; renderHeader(); renderDevices(); },
+      active_session: (e) => { if (!state.data) return; state.data.active_session_id = JSON.parse(e.data).active_session_id; renderHeader(); renderDevices(); },
+      bluetooth: (e) => { if (!state.data) return; state.data.bluetooth = JSON.parse(e.data); renderHeader(); renderDevices(); },
+      shares: (e) => { if (!state.data) return; state.data.shares = JSON.parse(e.data).shares || []; renderDisks(); renderSharedDisksTab(); renderExplorerTab(); },
+      handshake_request: (e) => { const hs = JSON.parse(e.data); if (!state.pendingHandshakes.find((x) => x.session_id === hs.session_id)) state.pendingHandshakes.push(hs); checkModalQueue(); },
+      peer_shares_changed: () => {
+        if (state.remote.hasTarget()) {
+          loadRemoteShares({ sessionId: state.remote.sessionId, refId: state.remote.refId, peerName: state.remote.peerName }, true);
+        }
+      },
+      handshake_closed: (e) => {
+        const d = JSON.parse(e.data);
+        state.pendingHandshakes = state.pendingHandshakes.filter((x) => x.session_id !== d.session_id);
+        if (state.currentHs && state.currentHs.session_id === d.session_id) { closeModals(); state.currentHs = null; checkModalQueue(); }
+        if (d.accepted) autoLoadActivePeerShares(true);
+      },
+      handshake_outbound_sas: (e) => { const d = JSON.parse(e.data); $("hsOutDesc").textContent = `Ask ${d.peer_name} to confirm this code & click Accept:`; $("hsOutCode").textContent = d.sas_code; openModal("modalHsOut"); },
+      handshake_outbound_done: (e) => {
+        const d = JSON.parse(e.data);
+        closeModals();
+        if (d.ok && d.roles && d.roles.includes("browse")) {
+          loadState().then(() => {
+            const s = getActiveSession();
+            if (s) {
+              loadRemoteShares({ sessionId: s.session_id, peerName: s.peer_name }, true);
+              openRemoteInExplorerOnly({ sessionId: s.session_id, slug: "" });
+            }
+          });
+        }
+      },
+      transfer_offer: (e) => { const o = JSON.parse(e.data); if (!state.pendingOffers.find((x) => x.transfer_id === o.transfer_id)) state.pendingOffers.push(o); checkModalQueue(); },
+      offer_closed: (e) => { const { transfer_id } = JSON.parse(e.data); state.pendingOffers = state.pendingOffers.filter((x) => x.transfer_id !== transfer_id); if (state.currentOffer && state.currentOffer.transfer_id === transfer_id) { closeModals(); state.currentOffer = null; checkModalQueue(); } },
+      transfer_update: (e) => { const t = JSON.parse(e.data); if (t.direction === "incoming" && t.dest_dir) state.lastReceiveDest = t.dest_dir; state.resumableTransfers.delete(t.transfer_id); state.activeTransfers.set(t.transfer_id, t); renderTasks(); renderHeader(); _updateLiveStatusSummary(); },
+      transfer_paused: (e) => { const t = JSON.parse(e.data); if (t.direction === "incoming" && t.dest_dir) state.lastReceiveDest = t.dest_dir; state.activeTransfers.delete(t.transfer_id); state.resumableTransfers.set(t.transfer_id, t); renderTasks(); renderHeader(); _updateLiveStatusSummary(); },
+      transfer_done: (e) => { const t = JSON.parse(e.data); if (t.direction === "incoming" && t.dest_dir) state.lastReceiveDest = t.dest_dir; state.activeTransfers.delete(t.transfer_id); state.resumableTransfers.delete(t.transfer_id); if (state.data) state.data.transfers.history.unshift(t); renderTasks(); renderHeader(); _updateLiveStatusSummary(); },
+      clipboard: (e) => { if (!state.data) return; state.data.clipboard.unshift(JSON.parse(e.data)); renderExplorerTab(); },
+      log: (e) => { state.logs.unshift(JSON.parse(e.data)); state.logs = state.logs.slice(0, 300); renderLogs(); },
+      logs_cleared: () => { state.logs = []; renderLogs(); },
+      history_cleared: () => { if (state.data) state.data.transfers.history = []; renderTasks(); },
+      toast: (e) => { const t = JSON.parse(e.data); toast(t.level, t.message); },
+      images_updated: (e) => {
+        if (!state.data) return;
+        const d = JSON.parse(e.data);
+        state.data.images = d.images || [];
+        state.data.definitions = d.definitions || [];
+        state.data.schedules = d.schedules || [];
+        renderImagesTab();
+        renderSchedulesTab();
+      },
+      state_hint: () => loadState(),
+    },
+  });
+
+  function connectEvents() {
+    realtimeClient.start();
   }
 
   // Bind UI
@@ -2779,7 +3024,7 @@
     try {
       const snum = parseInt($("ffuSrcDisk").value, 10);
       await api("/api/ffu/capture", { source_disk_number: snum, dest_dir: $("ffuDestDir").value.trim(), name: `Disk${snum + 1}` });
-      closeModals(); setRightTab("tasks"); toast("info", "DISM FFU capture started.");
+      closeModals(); setRightTab("tasks"); toast("info", "Full disk image capture started.");
     } catch (e) { toast("error", e.message); }
   });
   $("btnFfuPickFile").addEventListener("click", async () => {
@@ -2792,7 +3037,7 @@
     if (!confirm("WARNING: Applying an FFU image will ERASE THE ENTIRE destination disk!\n\nDo you want to continue?")) return;
     try {
       await api("/api/ffu/apply", { ffu_path: $("ffuApplyPath").value.trim(), dest_disk_number: dnum, confirm_erase: true });
-      closeModals(); setRightTab("tasks"); toast("info", "DISM FFU apply started.");
+      closeModals(); setRightTab("tasks"); toast("info", "Full disk image apply started.");
     } catch (e) { toast("error", e.message); }
   });
   $("btnBurnBrowse").addEventListener("click", async () => {
@@ -2875,7 +3120,7 @@
   $("btnSharedRefresh").addEventListener("click", () => {
     renderSharedDisksTab();
     const s = getActiveSession();
-    if (s) loadRemoteShares(s.peer_host, s.peer_port, s.peer_name, false);
+    if (s) loadRemoteShares({ sessionId: s.session_id, peerName: s.peer_name }, false);
     toast("info", "Refreshed shared disks");
   });
   $("btnEnableWebClient").addEventListener("click", async () => {
@@ -2887,46 +3132,50 @@
       const req = state.pendingWebClientReq;
       if (!req) return;
       const retry = await api("/api/open/webdav", req);
-      if (retry.ok) { closeModals(); toast("success", `Opened ${retry.path} in Windows Explorer`); }
+      if (retry.ok) { closeModals(); toast("success", "Opened shared drive in Windows Explorer"); }
       else $("wcStatusMsg").textContent = retry.error || "WebClient still starting — click again in a moment.";
     }, 2500);
   });
+  if ($("btnWcCopyPath")) $("btnWcCopyPath").addEventListener("click", () => {
+    const req = state.pendingWebClientReq || {};
+    copyTarget("remote_link", { session_id: req.session_id || "", ref_id: req.ref_id || "", share_id: req.slug || "" });
+  });
 
-  // Live 2.5s sync when Shared Disks tab is open so stopped shares vanish instantly!
+  // Visibility-aware fallback sync when Shared Disks tab is open (SSE handles instant changes)
   setInterval(() => {
-    if ($("rtab-shared") && $("rtab-shared").classList.contains("active") && state.remote.host) {
-      loadRemoteShares(state.remote.host, state.remote.port, state.remote.peerName, true);
+    if (!document.hidden && $("rtab-shared") && $("rtab-shared").classList.contains("active") && state.remote.hasTarget()) {
+      loadRemoteShares({ sessionId: state.remote.sessionId, refId: state.remote.refId, peerName: state.remote.peerName }, true);
     }
-  }, 2500);
+  }, 8000);
 
   // Shared Disks tab events
   $("btnSharedPickFolders").addEventListener("click", () => openMultiFolderPicker(""));
   $("btnSharedAllRead").addEventListener("click", async () => { const r = await api("/api/shares/all_drives", { access: "read" }); toast("success", `Shared ${r.count} drive(s) (Read-Only)`); });
   $("btnSdLoadPeer").addEventListener("click", () => {
-    const raw = $("sdPeerSelect").value;
-    if (!raw) return;
-    const [host, p] = raw.split(":");
-    const peer = (state.data.peers || []).find((x) => x.host === host);
-    loadRemoteShares(host, parseInt(p, 10) || 38526, peer ? peer.device_name : host);
+    const refId = $("sdPeerSelect").value;
+    if (!refId) return;
+    const peer = (state.data.peers || []).find((x) => x.ref_id === refId);
+    loadRemoteShares({ refId, peerName: peer ? peer.device_name : "Device" });
   });
   document.querySelectorAll("[data-cmd]").forEach((b) => b.addEventListener("click", () => runCommand(b.dataset.cmd)));
   document.querySelectorAll(".ptab").forEach((b) => b.addEventListener("click", () => setLeftTab(b.dataset.ltab)));
   document.querySelectorAll(".rtab").forEach((b) => b.addEventListener("click", () => setRightTab(b.dataset.rtab)));
   document.querySelectorAll("[data-close-modal]").forEach((b) => b.addEventListener("click", closeModals));
   document.querySelectorAll("[data-copy-el]").forEach((b) => b.addEventListener("click", () => copyText($(b.dataset.copyEl).textContent)));
+  document.querySelectorAll("[data-copy-target]").forEach((b) => b.addEventListener("click", () => copyTarget(b.dataset.copyTarget)));
 
   $("btnDiskRefresh").addEventListener("click", async () => { await api("/api/disks/refresh", {}); await loadState(); toast("info", "Disks refreshed"); });
   $("btnClearQueue").addEventListener("click", () => { state.checkedPaths.clear(); state.queuedItems = []; state.queueExcluded.clear(); updateSelectionCounters(); renderDisks(); renderQueue(); });
   if ($("btnWebApprove")) $("btnWebApprove").addEventListener("click", async () => {
-    const cid = $("webApprovalBar").dataset.clientId || "";
-    if (!cid) return;
-    await api("/api/webclient/approval/decide", { client_id: cid, approved: true, trust: true });
+    const refId = $("webApprovalBar").dataset.refId || "";
+    if (!refId) return;
+    await api("/api/webclient/approval/decide", { ref_id: refId, approved: true, trust: true });
     toast("success", "Phone approved and remembered.");
   });
   if ($("btnWebDecline")) $("btnWebDecline").addEventListener("click", async () => {
-    const cid = $("webApprovalBar").dataset.clientId || "";
-    if (!cid) return;
-    await api("/api/webclient/approval/decide", { client_id: cid, approved: false, trust: false });
+    const refId = $("webApprovalBar").dataset.refId || "";
+    if (!refId) return;
+    await api("/api/webclient/approval/decide", { ref_id: refId, approved: false, trust: false });
     toast("info", "Phone connection declined.");
   });
   if ($("btnInlineClipSend")) $("btnInlineClipSend").addEventListener("click", async () => {
@@ -2934,7 +3183,7 @@
     const text = (inp && inp.value.trim()) || "";
     if (!text) return;
     try {
-      await api("/api/webclient/send_clipboard", { target_ip: "*", text });
+      await api("/api/webclient/send_clipboard", { ref_id: "*", text });
       inp.value = "";
     } catch (e) { toast("error", e.message); }
   });
@@ -2950,8 +3199,8 @@
       const profs = (r.profiles || []).map((p) => `${esc(p.name)} (${esc(p.category)})`).join(", ") || "Unknown";
       box.innerHTML = [
         `<div><strong>Profiles:</strong> ${profs}</div>`,
-        `<div class="${r.firewall_lan_ok ? "sp-ok" : "sp-err"}">${r.firewall_lan_ok ? "✓" : "✗"} Firewall TCP ${r.share_port}: ${r.firewall_lan_ok ? "Allowed" : "Missing rule"}</div>`,
-        `<div class="${r.firewall_disc_ok ? "sp-ok" : "sp-err"}">${r.firewall_disc_ok ? "✓" : "✗"} Firewall UDP ${r.discovery_port}: ${r.firewall_disc_ok ? "Allowed" : "Missing rule"}</div>`,
+        `<div class="${r.firewall_lan_ok ? "sp-ok" : "sp-err"}">${r.firewall_lan_ok ? "✓" : "✗"} Firewall Inbound LAN Access: ${r.firewall_lan_ok ? "Allowed" : "Missing rule"}</div>`,
+        `<div class="${r.firewall_disc_ok ? "sp-ok" : "sp-err"}">${r.firewall_disc_ok ? "✓" : "✗"} Firewall Device Discovery: ${r.firewall_disc_ok ? "Allowed" : "Missing rule"}</div>`,
         ...(r.warnings || []).map((w) => `<div class="muted-inline">• ${esc(w)}</div>`),
         (!r.firewall_lan_ok || !r.firewall_disc_ok) ? `<div style="margin-top:4px;"><button type="button" class="win-btn primary" id="btnDiagFixFw">Allow in Windows Firewall…</button></div>` : "",
       ].join("");
@@ -2967,29 +3216,28 @@
   $("btnClearHistory").addEventListener("click", () => api("/api/history/clear", {}));
   $("btnStripDisconnect").addEventListener("click", () => { const s = getActiveSession(); if (s) api("/api/sessions/unpair", { session_id: s.session_id }); });
   $("qrFrame").addEventListener("click", () => loadQr(true));
-  $("btnAddShareFolder").addEventListener("click", async () => { const r = await api("/api/pick/folder", { title: "Share Folder via WebDAV" }); if (r.path) await api("/api/shares/add", { path: r.path, access: $("allDrivesAccessSel").value || "read" }); });
+  $("btnAddShareFolder").addEventListener("click", async () => { const r = await api("/api/pick/folder", { title: "Add Shared Folder" }); if (r.path) await api("/api/shares/add", { path: r.path, access: $("allDrivesAccessSel").value || "read" }); });
   $("btnShareAllAccess").addEventListener("click", async () => {
     const acc = $("allDrivesAccessSel").value || "read";
     const r = await api("/api/shares/all_drives", { access: acc });
     toast("success", `Shared ${r.count} drive(s) with ${acc === "full" ? "Full Access" : acc === "read_write" ? "Read + Write" : "Read-Only"}`);
   });
   $("btnBrowseRemote").addEventListener("click", () => {
-    const raw = $("remotePeerSelect").value;
-    if (!raw) return;
-    const [host, p] = raw.split(":");
-    const peer = (state.data.peers || []).find((x) => x.host === host);
-    loadRemoteShares(host, parseInt(p, 10) || 38526, peer ? peer.device_name : host);
+    const refId = $("remotePeerSelect").value;
+    if (!refId) return;
+    const peer = (state.data.peers || []).find((x) => x.ref_id === refId);
+    loadRemoteShares({ refId, peerName: peer ? peer.device_name : "Device" });
   });
   $("btnRecvBrowseNow").addEventListener("click", () => {
     closeModals();
     const s = getActiveSession();
     setRightTab("shared");
-    if (s) loadRemoteShares(s.peer_host, s.peer_port, s.peer_name);
+    if (s) loadRemoteShares({ sessionId: s.session_id, peerName: s.peer_name });
   });
   $("btnPairConnectIp").addEventListener("click", async () => {
     const host = $("pairManualIp").value.trim();
     if (!host) return;
-    try { const r = await api("/api/peer/connect", { host }); startHandshakeWithPeer(r.peer.device_id); } catch (e) { toast("error", e.message); }
+    try { const r = await api("/api/peer/connect", { host }); startHandshakeWithPeer({ refId: r.peer.ref_id, deviceId: r.peer.device_id, deviceName: r.peer.device_name }); } catch (e) { toast("error", e.message); }
   });
   $("btnConnectIpOk").addEventListener("click", async () => {
     const host = $("connectIpInput").value.trim();
@@ -3024,15 +3272,15 @@
     checkModalQueue();
   });
   $("btnBrowseRecvDir").addEventListener("click", async () => { const r = await api("/api/pick/folder", { title: "Default Receive Folder" }); if (r.path) $("setReceiveDir").value = r.path; });
-  $("btnGenPin").addEventListener("click", () => { $("setPinCode").value = String(Math.floor(100000 + Math.random() * 900000)); });
+  if ($("btnTogglePin")) $("btnTogglePin").addEventListener("click", () => pinController.toggle());
+  $("btnGenPin").addEventListener("click", () => pinController.generateRandom());
   $("btnSaveSettings").addEventListener("click", async () => {
     try {
       const defClMode = document.querySelector('input[name="defCloneMode"]:checked');
-      await api("/api/settings/update", {
+      const settingsPayload = {
         device_name: $("setDeviceName").value.trim(),
         receive_dir: $("setReceiveDir").value.trim(),
-        bind_interface: $("setBindInterface").value,
-        share_port: parseInt($("setSharePort").value, 10) || 38526,
+        bind_interface_ref: $("setBindInterface").value || "auto",
         conflict_policy: $("setConflictPolicy").value,
         parallel_transfers: parseInt($("setParallel").value, 10) || 4,
         run_in_background: $("setRunInBg").checked,
@@ -3043,7 +3291,6 @@
         verify_checksum: $("setVerifyChecksum").checked,
         bluetooth_enabled: $("setBtEnabled").checked,
         require_pin: $("setRequirePin").checked,
-        pin_code: $("setPinCode").value.trim(),
         qr_dynamic_enabled: $("setQrDynamic").checked,
         qr_embed_pin: $("setQrEmbedPin").checked,
         qr_rotate_seconds: Math.max(10, Math.min(120, parseInt($("setQrRotateSec").value, 10) || 30)),
@@ -3085,7 +3332,12 @@
           send_on_success: $("setEmOnOk").checked,
           send_on_failure: $("setEmOnFail").checked,
         },
-      });
+      };
+      const rawPort = $("setSharePort").value.trim();
+      if (rawPort) settingsPayload.share_port = parseInt(rawPort, 10);
+      const rawPin = $("setPinCode").value.trim();
+      if (rawPin) settingsPayload.pin_code = rawPin;
+      await api("/api/settings/update", settingsPayload);
       closeModals();
       await loadState();
       loadQr(false);
